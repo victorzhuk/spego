@@ -269,7 +269,7 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
   const idBySlug = assignChangeIds(sortedSlugs);
   const depsBySlug = new Map<string, string[]>();
   for (const [slug, state] of [...changeStates].sort((a, b) => a[0].localeCompare(b[0]))) {
-    depsBySlug.set(slug, uniqueStrings(state.epic?.meta.deps));
+    depsBySlug.set(slug, state.epic?.deletedAt ? [] : uniqueStrings(state.epic?.meta.deps));
   }
   const cycleMembers = findCycleMembers([...knownSlugs].sort(), depsBySlug, knownSlugs);
   const warnings: MirrorWarning[] = [...(input.warnings ?? [])];
@@ -395,7 +395,7 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
   const gapsBySlug = new Map<string, MirrorGap[]>();
   for (const [slug, state] of [...changeStates].sort((a, b) => a[0].localeCompare(b[0]))) {
     const epic = state.epic;
-    if (!epic) {
+    if (!epic || epic.deletedAt) {
       missingBySlug.set(slug, []);
       gapsBySlug.set(slug, []);
       continue;

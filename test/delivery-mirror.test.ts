@@ -1020,6 +1020,32 @@ describe('deriveMirror actuals', () => {
   });
 });
 
+describe('deriveMirror retired epic', () => {
+  it('keeps measurement but drops planning gaps, missing and blockers on the archived change', () => {
+    const retired = {
+      ...epic('a', {
+        status: 'blocked',
+        deps: ['b'],
+        gaps: [{ flag: 'research-thin', note: 'Qualify the pinned client.' }],
+        requires: ['design'],
+        actuals: [{ flow: 'zapply', hours: 2 }],
+      }),
+      deletedAt: '2026-01-01T00:00:00Z',
+    };
+    const result = board({
+      changes: [change('a', 'in-progress', true), change('b', 'blocked')],
+      epics: [retired, epic('b', {}, 'blocked')],
+    });
+    const row = findChange(result, 'a');
+    expect(row?.status).toBe('completed');
+    expect(row?.archived).toBe(true);
+    expect(row?.gaps).toEqual([]);
+    expect(row?.missing).toEqual([]);
+    expect(row?.blockers).toEqual([]);
+    expect(row?.actualsTotal).toBe(2);
+  });
+});
+
 describe('deriveMirror profile ladder', () => {
   const flows = {
     default: 'zapply',
