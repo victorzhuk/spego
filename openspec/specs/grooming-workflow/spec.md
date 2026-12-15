@@ -6,13 +6,39 @@ Define the `spego-groom` workflow that owns the judgment layer of the delivery m
 ## Requirements
 
 ### Requirement: Groom delivery mirror state
-The system SHALL provide a `spego-groom` workflow skill that syncs epic artifacts with active OpenSpec changes, analyzes dependencies, judges required artifacts, flags gaps, assigns conflict tracks, judges Size Tiers, and maintains sprint grouping — as a phased session: orient, sync, analyze, plan, summarize. The workflow SHALL orient from `spego board --json` and `spego epics --json` and SHALL address reported drift warnings during sync and plan phases. During analyze, the workflow SHALL judge each epic's `track` from file/subsystem overlap with the other pending changes — changes expected to conflict share a track; independent changes get distinct tracks — so the board's parallel-safety claims are grounded in judged conflicts, not guesses. During the same phase the workflow SHALL judge each epic's `tier` on the fixed Size Tier scale, sizing the change itself rather than the machinery that will build it, so that hours stay derivable from one recorded judgment. During plan, the workflow SHALL schedule one sprint by default — the first releasable, testable unit — and SHALL leave every other pending change in the backlog as an epic without a `sprint-plan`; further sprints SHALL be formed at a later groom, after the scheduled sprint closes, or in the same session only on the user's explicit request. Mechanical drift — `ungroomed-change`, `closable-sprint`, and archived-reason `orphan-epic` — is repaired deterministically by `spego sync`; groom's confirmation-gated orphan-epic disposition covers only epics that resolve to no OpenSpec change at all.
+The `spego-groom` workflow SHALL orient, sync, analyze, plan and summarize.
+Orient from `spego board --json` and `spego epics --json`.
+Address drift during sync and planning.
+Analyze dependencies, required artifacts, links, gaps, conflict tracks, size tiers and delivery priorities.
+Judge priority by urgency and release criticality independently of dependencies.
+Plan one releasable, testable sprint by default.
+Require confirmation before creating or updating plans.
+
+#### Scenario: Mechanical sync leaves priority to grooming
+- **WHEN** sync creates a missing epic alongside an existing prioritized epic
+- **THEN** the new epic has no priority and the existing priority remains unchanged
+
+#### Scenario: Priority edits preserve other metadata
+- **WHEN** grooming changes priority on an epic with dependencies, a tier and recorded actuals
+- **THEN** it preserves all unrelated metadata and uses the returned revision for subsequent edits
+- **AND** a revision conflict stops the plan write until grooming reads current state and reconciles the conflict
+
+#### Scenario: Dependency order wins over priority in the stored plan
+- **WHEN** a confirmed sprint includes a `p0` change requiring a `p3` change
+- **THEN** the prerequisite precedes the dependent in stored order
+- **AND** among independent available choices grooming prefers higher own priority and retains existing order for ties
 
 #### Scenario: Groom an ungroomed workspace
 - **WHEN** a user runs the groom workflow in a workspace with active changes and no epics
-- **THEN** the workflow creates one epic per active change with judged `deps`, `requires`, links, gap flags, `track`, and `tier`
-- **AND** proposes one sprint — the first releasable unit — persisting its `sprint-plan` artifact after user confirmation
+- **THEN** the workflow creates one epic per active change with judged `deps`, `requires`, links, gap flags, `track`, `priority`, and `tier`
+- **AND** proposes one sprint — the first releasable unit — confirming sprint epic priorities and persisting its `sprint-plan` artifact after user confirmation
 - **AND** leaves the remaining changes in the backlog, with no `sprint-plan`
+
+#### Scenario: Sprint creation sets or confirms epic priorities
+- **WHEN** the user confirms creation or update of a `sprint-plan` for a selected set of changes
+- **THEN** the workflow confirms or adjusts `priority` (`p0`–`p3`) on each sprint epic
+- **AND** persists changed priorities via `spego update --expected-revision` before writing the plan
+- **AND** stores prerequisite-first order in `sprint-plan.meta.changes` as the final board tie-breaker
 
 #### Scenario: A second sprint is formed at the next groom
 - **WHEN** the groom workflow runs after the scheduled sprint has closed and pending changes remain

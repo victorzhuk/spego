@@ -1,6 +1,8 @@
 ## Purpose
 Define validation for artifact types and content, plus resilient index rebuilding for invalid files.
+
 ## Requirements
+
 ### Requirement: Validate artifact type
 The system SHALL accept only supported artifact types unless configuration explicitly registers an extension type.
 
@@ -88,3 +90,22 @@ The system SHALL store sprint grouping as an ordered `changes` list in `sprint-p
 - **WHEN** a change is listed only in a sprint-plan with status `closed`
 - **THEN** a new sprint-plan may list that change
 
+### Requirement: Validate optional epic priority
+Epic create and update SHALL accept `meta.priority` only as `p0`, `p1`, `p2` or `p3`.
+Omission from a metadata object SHALL leave priority unset.
+The system SHALL NOT infer a default or require a migration.
+
+#### Scenario: Persist each supported level
+- **WHEN** a user creates an epic for an active change or replaces its metadata with a supported priority
+- **THEN** reading the epic returns the exact supplied priority
+
+#### Scenario: Reject invalid priority without persistence
+- **WHEN** create or update supplies `P0`, `p4`, an empty string, null or a number as priority
+- **THEN** validation names the accepted values without creating an epic or changing its revision or metadata
+
+#### Scenario: Preserve or clear priority according to metadata replacement
+- **GIVEN** an existing epic with priority `p1`
+- **WHEN** a title update omits `--meta`
+- **THEN** priority remains `p1`
+- **WHEN** a subsequent update supplies the current metadata without the priority key
+- **THEN** the epic and its board row both omit priority

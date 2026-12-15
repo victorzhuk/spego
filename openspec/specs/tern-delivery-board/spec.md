@@ -58,12 +58,12 @@ The block MUST capture the absolute pane working directory as its workspace root
 
 ### Requirement: Render delivery state and selected change details
 
-The board MUST render the decoded `spego board --json` payload in the CLI's order, showing sprint sections, ungrouped changes, status, task progress, plan state, signals, estimates, warning messages, and `next`, and MUST NOT recompute delivery, dependency, pricing, or progress rules. Selecting a change MUST open details from the accepted snapshot, and task summaries MUST load only for an eligible selected change.
+The board MUST render the decoded `spego board --json` payload in the CLI's order, showing sprint sections, ungrouped changes, priority, status, task progress, plan state, signals, estimates, warning messages, and `next`, and MUST NOT recompute delivery, priority, ordering, dependency, pricing, or progress rules. Selecting a change MUST open details from the accepted snapshot, and task summaries MUST load only for an eligible selected change.
 
 #### Scenario: Payload order and fields are preserved
 
-- **WHEN** a board payload containing sprints, ungrouped changes, warnings, and a next suggestion decodes
-- **THEN** the native view shows the sprint sections and change rows in the payload's order with their status, progress, plan state, signals, and available estimates
+- **WHEN** a board payload containing sprints, ungrouped changes, priorities, warnings, and a next suggestion decodes
+- **THEN** the native view shows the sprint sections and change rows in the payload's order with their priority, status, progress, plan state, signals, and available estimates
 - **AND** `next` and every warning message are visible at board level
 
 #### Scenario: Backend completed reads as archived
@@ -84,7 +84,7 @@ The board MUST render the decoded `spego board --json` payload in the CLI's orde
 #### Scenario: Details come from the accepted snapshot without mutation controls
 
 - **WHEN** a change is selected through the board's own selection control
-- **THEN** its details show blockers, gap notes, missing artifact types, warning codes, conflict track, plan state, progress, and available estimates and actuals
+- **THEN** its details show priority, blockers, gap notes, missing artifact types, warning codes, conflict track, plan state, progress, and available estimates and actuals
 - **AND** no control invokes a mutating command
 
 #### Scenario: Task summaries load only for an eligible change
@@ -111,13 +111,22 @@ The board MUST render the decoded `spego board --json` payload in the CLI's orde
 
 ### Requirement: Render the board as a native table
 
-Each change MUST render as a table row with the columns `id`, `change`, `status`, `tasks`, `plan`, and `signals`, plus `hours` when the payload carries estimates, aligned under a column header. Status and plan state MUST render as the CLI's own portable symbols with distinct tones, and the `change` column MUST NOT truncate a slug.
+Each change MUST render as a table row with the columns `id`, `pri`, `change`, `signals`, `status`, `tasks`, and `plan`, plus `hours` when the payload carries estimates, aligned under a column header, with `pri` immediately after `id` rendering `p0`–`p3` or `—` when unset. Status and plan state MUST render as the CLI's own portable symbols with distinct tones, and the `change` column MUST NOT truncate a slug.
 
 #### Scenario: Rows render as aligned columns
 
 - **WHEN** a section holds several changes
-- **THEN** each change renders one row with its `id`, `change`, `status`, `tasks`, `plan`, and `signals` cells aligned under the column header
+- **THEN** each change renders one row with its `id`, `pri`, `change`, `signals`, `status`, `tasks`, and `plan` cells aligned under the column header
 - **AND** the `change` cell carries the slug in full even when the pane is narrow enough to squeeze the other columns
+
+#### Scenario: Priority cell renders level or dash
+
+- **WHEN** a section holds one change with `priority: "p0"` and one change without `priority`
+- **THEN** the `pri` cells render `p0` and `—` respectively
+
+#### Scenario: Details match the row
+- **WHEN** a user selects a row with an own priority and then a row without one
+- **THEN** the priority detail shows the first value and then `—`
 
 #### Scenario: Status and plan render the CLI's symbols
 
@@ -227,6 +236,16 @@ Every process start and JSON decode MUST be protected against failure, and outpu
 - **WHEN** `taskCount` or `tasksDone` is present
 - **THEN** both are present as nonnegative integers with `tasksDone` not exceeding `taskCount`
 - **AND** their absence is not treated as an incompatible CLI
+
+#### Scenario: Optional priority is validated against the fixed scale
+
+- **WHEN** `priority` is present on a change
+- **THEN** it MUST be one of `p0`, `p1`, `p2`, or `p3`, and any other type or value rejects the payload
+- **AND** its absence is accepted without treating the CLI as incompatible
+
+#### Scenario: Invalid priority rejects the entire refresh
+- **WHEN** a refresh supplies `p4`, `P0`, JSON null or a number in a sprint or ungrouped row
+- **THEN** the pane keeps the last accepted board with a visible stale error
 
 #### Scenario: An older CLI is reported as incompatible
 
