@@ -82,7 +82,7 @@ async function snapshotTree(root: string, rel: string): Promise<Map<string, stri
 describe('CLI record command', () => {
   it('appends a recorded run to the change epic', async () => {
     const root = await setupOpenSpecWorkspace();
-    await createChangeEpic(root, 'add-auth', { deps: ['core/change-a'], tier: 'm', track: 'api-contract' });
+    await createChangeEpic(root, 'add-auth', { deps: ['core/change-a'], tier: 'm', track: 'api-contract', priority: 'p0' });
     const { stdout } = await spawnCli(
       ['--json', 'record', 'add-auth', '--flow', 'zapply', '--hours', '1.75', '--cwd', root],
       root,
@@ -99,6 +99,7 @@ describe('CLI record command', () => {
     expect(meta.deps).toEqual(['core/change-a']);
     expect(meta.tier).toBe('m');
     expect(meta.track).toBe('api-contract');
+    expect(meta.priority).toBe('p0');
   }, 30_000);
 
   it('accumulates a second run rather than replacing the first', async () => {

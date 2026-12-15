@@ -135,6 +135,73 @@ describe('CLI epic mirror and sprint membership', () => {
     expect(stderr).not.toContain('not verified');
   });
 
+  it('rejects an invalid epic priority on create and update', async () => {
+    const root = await setupChange('add-auth');
+    const createErr = await expectCliFailure(
+      [
+        '--json',
+        'create',
+        '--type',
+        'epic',
+        '--title',
+        'add-auth',
+        '--meta',
+        JSON.stringify({ priority: 'P0' }),
+        '--cwd',
+        root,
+      ],
+      root,
+    );
+    expect(createErr.code).toBe(2);
+    const createError = parseError(createErr.stderr);
+    expect(createError.error.code).toBe('VALIDATION_FAILED');
+    expect(JSON.stringify(createError.error)).toMatch(/p0[\s\S]*p1[\s\S]*p2[\s\S]*p3/);
+
+    const listed = await spawnCli(['--json', 'list', '--type', 'epic', '--cwd', root], root);
+    expect(JSON.parse(listed.stdout)).toEqual([]);
+
+    const created = await spawnCli(
+      [
+        '--json',
+        'create',
+        '--type',
+        'epic',
+        '--title',
+        'add-auth',
+        '--meta',
+        JSON.stringify({ priority: 'p1' }),
+        '--cwd',
+        root,
+      ],
+      root,
+    );
+    const epic = JSON.parse(created.stdout) as { id: string };
+
+    const updateErr = await expectCliFailure(
+      [
+        '--json',
+        'update',
+        '--id',
+        epic.id,
+        '--meta',
+        JSON.stringify({ priority: 'p4' }),
+        '--expected-revision',
+        '1',
+        '--cwd',
+        root,
+      ],
+      root,
+    );
+    expect(updateErr.code).toBe(2);
+
+    const reread = await spawnCli(['--json', 'read', '--id', epic.id, '--cwd', root], root);
+    const record = JSON.parse(reread.stdout) as {
+      frontmatter: { revision: number; meta: { priority?: string } };
+    };
+    expect(record.frontmatter.revision).toBe(1);
+    expect(record.frontmatter.meta.priority).toBe('p1');
+  });
+
   it('rejects duplicate active sprint-plan change membership', async () => {
     const root = await setupWithoutOpenSpec();
     await spawnCli(

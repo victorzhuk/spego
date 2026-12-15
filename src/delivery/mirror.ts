@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { SIZE_TIERS, type SizeTier } from '../artifacts/types.js';
+import { PRIORITIES, SIZE_TIERS, type Priority, type SizeTier } from '../artifacts/types.js';
 import type { FlowsConfig } from '../workspace/config.js';
 import type { StoreRun } from './store.js';
 import type { DeliveryStatus } from './types.js';
@@ -68,6 +68,8 @@ export interface MirrorChange {
   status: DeliveryStatus;
   blockers: string[];
   group: string;
+  /** The epic's own priority (p0-p3); omitted when unset, invalid, or retired. Never the inherited effective rank. */
+  priority?: Priority;
   gaps: MirrorGap[];
   missing: string[];
   warnings: WarningCode[];
@@ -456,6 +458,8 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
       actualsTotal: Math.round(actuals.reduce((sum, run) => sum + run.hours, 0) * 100) / 100,
       ...priceBySlug.get(slug),
     };
+    const priority = ownPriority(state);
+    if (priority !== undefined) change.priority = priority;
     const source = inputChangeBySlug.get(slug);
     const plan = planState(source);
     if (plan !== undefined) change.planState = plan;
@@ -467,7 +471,7 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
   };
 
   const sprintRows: MirrorSprint[] = sprints.map((sprint) => {
-    const ordered = topoSortSprint(sprint.changes, depsBySlug);
+    const ordered = orderChangesForStack(sprint.changes, depsBySlug, changeStates, blockersBySlug, cycleMembers);
     const changes = ordered.map((slug) => toMirrorChange(slug));
     const row: MirrorSprint = {
       slug: sprint.artifact.slug,
@@ -517,19 +521,22 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
     }));
   }
 
-  const ungrouped = [...changeStates.keys()]
-    .filter((slug) => !scheduled.has(slug))
-    .sort()
-    .map((slug) => {
-      const item = toMirrorChange(slug);
-      return { ...item, warnings: finalWarningCodesByChange.get(slug) ?? item.warnings };
-    });
+  const ungrouped = orderChangesForStack(
+    [...changeStates.keys()].filter((slug) => !scheduled.has(slug)).sort((a, b) => a.localeCompare(b)),
+    depsBySlug,
+    changeStates,
+    blockersBySlug,
+    cycleMembers,
+  ).map((slug) => {
+    const item = toMirrorChange(slug);
+    return { ...item, warnings: finalWarningCodesByChange.get(slug) ?? item.warnings };
+  });
 
   return {
     sprints: sprintRows,
     ungrouped,
     warnings: finalWarnings,
-    next: chooseNext(sprintRows),
+    next: chooseNext(sprintRows, depsBySlug),
   };
 }
 
@@ -1043,52 +1050,167 @@ function blockersFor(
   return [...blockers].sort();
 }
 
+/** A stored priority when valid on a live epic. Hand-edited junk and retired epics read as unset. */
+function ownPriority(state: ChangeState | undefined): Priority | undefined {
+  if (state?.epic?.deletedAt) return undefined;
+  const value = state?.epic?.meta.priority;
+  return typeof value === 'string' && (PRIORITIES as readonly string[]).includes(value)
+    ? (value as Priority)
+    : undefined;
+}
+
+function priorityRank(state: ChangeState | undefined): number {
+  const priority = ownPriority(state);
+  return priority === undefined ? Number.POSITIVE_INFINITY : PRIORITIES.indexOf(priority);
+}
+
+/** Relational on purpose: Infinity - Infinity is NaN. */
+function compareRanks(a: number, b: number): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Band 0: unsatisfied, neither blocked nor paused, no blocker, no unfinished dependency among `deps` (caller passes in-scope ones). */
+function isStackReady(
+  status: DeliveryStatus | undefined,
+  blockers: string[],
+  deps: string[],
+  unfinished: (dep: string) => boolean,
+): boolean {
+  if (isSatisfied(status) || isUnavailable(status) || blockers.length > 0) return false;
+  return !deps.some(unfinished);
+}
+
 /**
- * Stable topological order of a sprint's changes over intra-sprint dep edges
- * (both endpoints in the sprint). At each step the ready change with the
- * smallest stored index is placed; cycle members keep stored order and
- * append last. Cross-sprint and unknown deps do not reorder anything.
+ * Stack order for one scope (a sprint's change list, or the ungrouped list),
+ * replacing stored order. Four readiness bands: 0 ready, 1 waiting on an
+ * unfinished same-scope dependency, 2 blocked or paused, 3 satisfied. Within
+ * bands 0-2 an unfinished dependent lifts its prerequisites to the dependent's
+ * effective priority, propagated dependents-first over the cycle-free
+ * intra-scope dep edges; satisfied, paused, blocked, and cycle members never
+ * propagate or receive. Rows order by (effective priority, in-progress first,
+ * own priority, scope position). A band boundary always outranks a dependency
+ * edge: nothing crosses a band to reach a prerequisite.
  */
-function topoSortSprint(slugs: string[], depsBySlug: Map<string, string[]>): string[] {
-  const members = new Set(slugs);
-  const remaining = new Map<string, number>();
+function orderChangesForStack(
+  slugs: string[],
+  depsBySlug: Map<string, string[]>,
+  changeStates: Map<string, ChangeState>,
+  blockersBySlug: Map<string, string[]>,
+  cycleMembers: Set<string>,
+): string[] {
+  const position = new Map(slugs.map((slug, index) => [slug, index]));
+  const scopeDeps = (slug: string): string[] =>
+    (depsBySlug.get(slug) ?? []).filter((dep) => position.has(dep));
+  const bandOf = (slug: string): number => {
+    const status = changeStates.get(slug)?.status;
+    if (isSatisfied(status)) return 3;
+    if (
+      isStackReady(
+        status,
+        blockersBySlug.get(slug) ?? [],
+        scopeDeps(slug),
+        (dep) => !isSatisfied(changeStates.get(dep)?.status),
+      )
+    ) {
+      return 0;
+    }
+    if (isUnavailable(status) || (blockersBySlug.get(slug) ?? []).length > 0) return 2;
+    return 1;
+  };
+
+  const effective = new Map(slugs.map((slug) => [slug, priorityRank(changeStates.get(slug))]));
+  const edges = new Map<string, string[]>();
   const dependents = new Map<string, string[]>();
+  const inDegree = new Map<string, number>();
   for (const slug of slugs) {
-    remaining.set(slug, 0);
-    dependents.set(slug, []);
+    const free = scopeDeps(slug).filter((dep) => !cycleMembers.has(dep));
+    edges.set(slug, free);
+    inDegree.set(slug, free.length);
+    for (const dep of free) {
+      const items = dependents.get(dep);
+      if (items) items.push(slug);
+      else dependents.set(dep, [slug]);
+    }
   }
-  for (const slug of slugs) {
-    for (const dep of depsBySlug.get(slug) ?? []) {
-      if (members.has(dep)) {
-        remaining.set(slug, (remaining.get(slug) ?? 0) + 1);
-        dependents.get(dep)!.push(slug);
+  const settled: string[] = [];
+  const queue = slugs.filter((slug) => inDegree.get(slug) === 0);
+  for (let at = 0; at < queue.length; at += 1) {
+    const slug = queue[at]!;
+    settled.push(slug);
+    for (const dependent of dependents.get(slug) ?? []) {
+      const left = inDegree.get(dependent)! - 1;
+      inDegree.set(dependent, left);
+      if (left === 0) queue.push(dependent);
+    }
+  }
+  for (let at = settled.length - 1; at >= 0; at -= 1) {
+    const slug = settled[at]!;
+    if (cycleMembers.has(slug)) continue;
+    const status = changeStates.get(slug)?.status;
+    if (isSatisfied(status) || isUnavailable(status)) continue;
+    for (const dep of edges.get(slug) ?? []) {
+      if (compareRanks(effective.get(slug)!, effective.get(dep)!) < 0) {
+        effective.set(dep, effective.get(slug)!);
       }
     }
   }
-  const order: string[] = [];
-  const placed = new Set<string>();
-  while (order.length < slugs.length) {
-    let picked: string | undefined;
-    for (const slug of slugs) {
-      if (placed.has(slug)) continue;
-      if ((remaining.get(slug) ?? 0) === 0) {
-        picked = slug;
-        break;
+
+  const ahead = (a: string, b: string): number => {
+    const byEffective = compareRanks(effective.get(a)!, effective.get(b)!);
+    if (byEffective !== 0) return byEffective;
+    const aRunning = changeStates.get(a)?.status === 'in-progress' ? 0 : 1;
+    const bRunning = changeStates.get(b)?.status === 'in-progress' ? 0 : 1;
+    if (aRunning !== bRunning) return aRunning - bRunning;
+    const byOwn = compareRanks(priorityRank(changeStates.get(a)), priorityRank(changeStates.get(b)));
+    if (byOwn !== 0) return byOwn;
+    return compareRanks(position.get(a)!, position.get(b)!);
+  };
+  const byOwnThenPosition = (a: string, b: string): number => {
+    const byOwn = compareRanks(priorityRank(changeStates.get(a)), priorityRank(changeStates.get(b)));
+    if (byOwn !== 0) return byOwn;
+    return compareRanks(position.get(a)!, position.get(b)!);
+  };
+
+  const bands: string[][] = [[], [], [], []];
+  for (const slug of slugs) bands[bandOf(slug)]!.push(slug);
+  const place = (members: string[]): string[] => {
+    const waiting = new Map<string, string[]>();
+    const remaining = new Map(members.map((slug) => [slug, 0]));
+    for (const slug of members) {
+      for (const dep of edges.get(slug) ?? []) {
+        if (!remaining.has(dep)) continue;
+        remaining.set(slug, remaining.get(slug)! + 1);
+        const items = waiting.get(dep);
+        if (items) items.push(slug);
+        else waiting.set(dep, [slug]);
       }
     }
-    if (picked === undefined) break;
-    order.push(picked);
-    placed.add(picked);
-    for (const dependent of dependents.get(picked) ?? []) {
-      if (!placed.has(dependent)) {
-        remaining.set(dependent, (remaining.get(dependent) ?? 0) - 1);
+    const ready = members.filter((slug) => remaining.get(slug) === 0);
+    const order: string[] = [];
+    while (ready.length > 0) {
+      ready.sort(ahead);
+      const slug = ready.shift()!;
+      order.push(slug);
+      for (const dependent of waiting.get(slug) ?? []) {
+        const left = remaining.get(dependent)! - 1;
+        remaining.set(dependent, left);
+        if (left === 0) ready.push(dependent);
       }
     }
-  }
-  for (const slug of slugs) {
-    if (!placed.has(slug)) order.push(slug);
-  }
-  return order;
+    return order;
+  };
+  const cycleSlugs = bands[2]!.filter((slug) => cycleMembers.has(slug));
+  const placed = new Set(cycleSlugs);
+  // Band 0 rows have no unfinished same-scope dep and cycle members always
+  // carry a blocker, so the band holds no internal edges: one sort by the row
+  // key equals a topo placement, without re-sorting per removal.
+  return [
+    ...[...bands[0]!].sort(ahead),
+    ...place(bands[1]!),
+    ...place(bands[2]!.filter((slug) => !placed.has(slug))),
+    ...cycleSlugs.sort(byOwnThenPosition),
+    ...bands[3]!.sort(byOwnThenPosition),
+  ];
 }
 
 function leadsToCycle(
@@ -1140,16 +1262,18 @@ function warningSortKey(warning: MirrorWarning): string {
   return `${change}\u0000${sprint}\u0000${dep}\u0000${warning.message}`;
 }
 
-function chooseNext(sprints: MirrorSprint[]): MirrorNext | null {
+function chooseNext(sprints: MirrorSprint[], depsBySlug: Map<string, string[]>): MirrorNext | null {
   const active = sprints.filter((sprint) => sprint.status === 'active');
   const candidates = active.length > 0 ? active : sprints.filter((sprint) => sprint.status === 'planned');
   const source = active.length > 0 ? 'active sprint' : 'planned sprint';
   for (const sprint of candidates) {
-    for (const change of sprint.changes) {
-      if (isSatisfied(change.status) || isUnavailable(change.status)) continue;
-      if (change.blockers.length > 0) continue;
+    const inScope = new Set(sprint.changes.map((row) => row.slug));
+    const statusBySlug = new Map(sprint.changes.map((row) => [row.slug, row.status]));
+    for (const row of sprint.changes) {
+      const deps = (depsBySlug.get(row.slug) ?? []).filter((dep) => inScope.has(dep));
+      if (!isStackReady(row.status, row.blockers, deps, (dep) => !isSatisfied(statusBySlug.get(dep)))) continue;
       return {
-        change: change.slug,
+        change: row.slug,
         sprint: sprint.slug,
         reason: `first pending unblocked change in ${source}`,
       };

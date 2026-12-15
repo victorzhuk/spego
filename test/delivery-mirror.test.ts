@@ -777,6 +777,422 @@ describe('execution order (intra-sprint topological sort)', () => {
   });
 });
 
+describe('stack order (priority bands)', () => {
+  it('places ready rows before waiting, blocked, and satisfied rows', () => {
+    const result = board({
+      changes: [change('d', 'done'), change('b'), change('q', 'backlog'), change('r2', 'backlog'), change('r1', 'backlog')],
+      epics: [
+        epic('d'),
+        epic('b', { priority: 'p0', deps: ['ghost'] }),
+        epic('q', { priority: 'p0', deps: ['r1'] }),
+        epic('r1', { priority: 'p2' }),
+        epic('r2', { priority: 'p1' }),
+      ],
+      sprints: [sprint('active', ['d', 'b', 'q', 'r2', 'r1'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['r1', 'r2', 'q', 'b', 'd']);
+    expect(result.next).toMatchObject({ change: 'r1', sprint: 'active' });
+  });
+
+  it('does not elevate a prerequisite from a paused dependent', () => {
+    const result = board({
+      changes: [change('r1'), change('q', 'paused'), change('r2')],
+      epics: [
+        epic('r1', { priority: 'p2' }),
+        epic('q', { priority: 'p0', deps: ['r1'] }),
+        epic('r2', { priority: 'p1' }),
+      ],
+      sprints: [sprint('active', ['r1', 'q', 'r2'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['r2', 'r1', 'q']);
+  });
+
+  it('orders equal effective priority by progress, then own priority', () => {
+    const result = board({
+      changes: [change('a'), change('b', 'backlog'), change('c'), change('d', 'backlog')],
+      epics: [
+        epic('a', { priority: 'p2' }),
+        epic('b', { priority: 'p1' }),
+        epic('c', { priority: 'p1' }),
+        epic('d', { priority: 'p0' }),
+      ],
+      sprints: [sprint('active', ['a', 'b', 'c', 'd'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['d', 'c', 'b', 'a']);
+  });
+
+  it('sorts unset priority after p3', () => {
+    const result = board({
+      changes: [change('u'), change('low')],
+      epics: [epic('u'), epic('low', { priority: 'p3' })],
+      sprints: [sprint('active', ['u', 'low'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['low', 'u']);
+  });
+
+  it('keeps stored order without priorities and queues a dependent behind ready rows', () => {
+    const result = board({
+      changes: [change('b'), change('a'), change('c')],
+      epics: [epic('b', { deps: ['a'] }), epic('a'), epic('c')],
+      sprints: [sprint('active', ['b', 'a', 'c'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['a', 'c', 'b']);
+    expect(result.next).toMatchObject({ change: 'a' });
+  });
+
+  it('propagates transitive urgency to a shared prerequisite', () => {
+    const result = board({
+      changes: [change('other', 'backlog'), change('root', 'backlog'), change('mid', 'backlog'), change('low', 'backlog'), change('urgent', 'backlog')],
+      epics: [
+        epic('other', { priority: 'p1' }),
+        epic('root', { priority: 'p3' }),
+        epic('mid', { deps: ['root'] }),
+        epic('low', { priority: 'p2', deps: ['root'] }),
+        epic('urgent', { priority: 'p0', deps: ['mid'] }),
+      ],
+      sprints: [sprint('active', ['other', 'root', 'mid', 'low', 'urgent'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['root', 'other', 'mid', 'urgent', 'low']);
+    expect(findChange(result, 'root')?.priority).toBe('p3');
+    expect('priority' in findChange(result, 'mid')!).toBe(false);
+  });
+
+  it.each(['paused', 'blocked', 'done', 'completed'] as const)('stops propagation at an inactive intermediate (%s)', (status) => {
+    const result = board({
+      changes: [change('urgent'), change('bridge', status, status === 'completed'), change('root'), change('independent')],
+      epics: [
+        epic('urgent', { priority: 'p0', deps: ['bridge'] }),
+        epic('bridge', { deps: ['root'] }),
+        epic('root', { priority: 'p3' }),
+        epic('independent', { priority: 'p1' }),
+      ],
+      sprints: [sprint('active', ['urgent', 'bridge', 'root', 'independent'], { status: 'active' })],
+    });
+
+    const expected = status === 'paused' || status === 'blocked'
+      ? ['independent', 'root', 'bridge', 'urgent']
+      : ['urgent', 'independent', 'root', 'bridge'];
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(expected);
+  });
+
+  it('keeps propagation inside the scope', () => {
+    const result = board({
+      changes: [change('dependent'), change('prereq', 'backlog'), change('independent', 'backlog')],
+      epics: [
+        epic('dependent', { priority: 'p0', deps: ['prereq'] }),
+        epic('prereq', { priority: 'p3' }),
+        epic('independent', { priority: 'p1' }),
+      ],
+      sprints: [
+        sprint('earlier', ['prereq', 'independent'], { status: 'active', startDate: '2026-01-01' }),
+        sprint('later', ['dependent'], { status: 'active', startDate: '2026-01-02' }),
+      ],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['independent', 'prereq']);
+    expect(findChange(result, 'dependent')?.blockers).toEqual([]);
+    expect(result.sprints[1]!.changes.map((item) => item.slug)).toEqual(['dependent']);
+  });
+
+  it('ranks ungrouped changes by stack order', () => {
+    const result = board({
+      changes: [
+        change('low', 'backlog'),
+        change('high', 'backlog'),
+        change('blk', 'backlog'),
+        change('independent', 'backlog'),
+        change('old', 'completed', true),
+      ],
+      epics: [
+        epic('low', { priority: 'p3' }),
+        epic('high', { priority: 'p0' }),
+        epic('blk', { priority: 'p0', deps: ['low', 'ghost'] }),
+        epic('independent', { priority: 'p1' }),
+        epic('old'),
+      ],
+    });
+
+    expect(findChange(result, 'blk')?.status).toBe('backlog');
+    expect(result.ungrouped.map((item) => item.slug)).toEqual(['high', 'low', 'independent', 'blk', 'old']);
+  });
+
+  it('propagates urgency from a blocker-listed backlog row', () => {
+    const result = board({
+      changes: [change('blk', 'backlog'), change('prereq', 'backlog'), change('mid', 'backlog')],
+      epics: [
+        epic('blk', { priority: 'p0', deps: ['prereq', 'ghost'] }),
+        epic('prereq', { priority: 'p3' }),
+        epic('mid', { priority: 'p1' }),
+      ],
+      sprints: [sprint('active', ['blk', 'prereq', 'mid'], { status: 'active' })],
+    });
+
+    expect(findChange(result, 'blk')?.blockers).toEqual(['ghost']);
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['prereq', 'mid', 'blk']);
+  });
+
+  it('keeps a cycle from promoting its prerequisite', () => {
+    const result = board({
+      changes: [change('x'), change('y'), change('root'), change('independent')],
+      epics: [
+        epic('x', { priority: 'p0', deps: ['y', 'root'] }),
+        epic('y', { deps: ['x'] }),
+        epic('root', { priority: 'p3' }),
+        epic('independent', { priority: 'p1' }),
+      ],
+      sprints: [sprint('active', ['x', 'y', 'root', 'independent'], { status: 'active' })],
+    });
+
+    const order = result.sprints[0]!.changes.map((item) => item.slug);
+    expect(order.indexOf('independent')).toBeLessThan(order.indexOf('root'));
+    const cycles = result.warnings.filter((warning) => warning.code === 'dep-cycle');
+    expect(cycles.map((warning) => warning.details?.change)).toEqual(['x', 'y']);
+    expect(cycles[0]?.details?.cycle).toEqual(['x', 'y']);
+  });
+
+  it('keeps unprioritized ties in scope order', () => {
+    const sprintOrder = board({
+      changes: [change('z'), change('a')],
+      epics: [epic('z'), epic('a')],
+      sprints: [sprint('active', ['z', 'a'], { status: 'active' })],
+    });
+    const ungroupedOrder = board({
+      changes: [change('z'), change('a')],
+      epics: [epic('z'), epic('a')],
+    });
+
+    expect(sprintOrder.sprints[0]!.changes.map((item) => item.slug)).toEqual(['z', 'a']);
+    expect(ungroupedOrder.ungrouped.map((item) => item.slug)).toEqual(['a', 'z']);
+  });
+
+  it.each([
+    [{ x: 'p1', y: 'p0' }, ['y', 'x']],
+    [{ x: 'p0', y: 'p1' }, ['x', 'y']],
+  ] as const)('orders the cycle suffix by own priority then stored order (%j)', (priorities, expected) => {
+    const result = board({
+      changes: [change('y'), change('x')],
+      epics: [
+        epic('y', { priority: priorities.y, deps: ['x'] }),
+        epic('x', { priority: priorities.x, deps: ['y'] }),
+      ],
+      sprints: [sprint('active', ['y', 'x'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual([...expected]);
+  });
+
+  it('places downstream rows ahead of cycle members', () => {
+    const result = board({
+      changes: [change('tail'), change('x'), change('y'), change('child')],
+      epics: [
+        epic('tail', { deps: ['child'] }),
+        epic('x', { deps: ['y'] }),
+        epic('y', { deps: ['x'] }),
+        epic('child', { deps: ['x'] }),
+      ],
+      sprints: [sprint('active', ['tail', 'x', 'y', 'child'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['child', 'tail', 'x', 'y']);
+    expect(
+      result.warnings.filter((warning) => warning.code === 'dep-cycle').map((warning) => warning.details?.change),
+    ).toEqual(['x', 'y']);
+  });
+
+  it('breaks an inherited tie by progress, then own priority', () => {
+    const base = {
+      changes: [change('prereq'), change('independent', 'backlog'), change('urgent', 'backlog')],
+      epics: [
+        epic('prereq', { priority: 'p3' }),
+        epic('independent', { priority: 'p0' }),
+        epic('urgent', { priority: 'p0', deps: ['prereq'] }),
+      ],
+      sprints: [sprint('active', ['prereq', 'independent', 'urgent'], { status: 'active' })],
+    };
+    const running = board(base);
+    const waiting = board({
+      ...base,
+      changes: base.changes.map((item) => ({ ...item, status: 'backlog' as const })),
+    });
+
+    expect(running.sprints[0]!.changes.map((item) => item.slug)).toEqual(['prereq', 'independent', 'urgent']);
+    expect(waiting.sprints[0]!.changes.map((item) => item.slug)).toEqual(['independent', 'prereq', 'urgent']);
+  });
+
+  it('never lets a missing dependency produce a suggestion', () => {
+    const result = board({
+      changes: [change('child'), change('parent')],
+      epics: [epic('child', { deps: ['parent'] }), epic('parent', { deps: ['ghost'] })],
+      sprints: [sprint('active', ['child', 'parent'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['child', 'parent']);
+    expect(findChange(result, 'child')?.blockers).toEqual([]);
+    expect(result.next).toBeNull();
+  });
+
+  it('keeps a satisfied change with a missing dependency last and never next', () => {
+    const result = board({
+      changes: [change('done-change', 'done'), change('a', 'backlog')],
+      epics: [epic('done-change', { deps: ['ghost'] }), epic('a')],
+      sprints: [sprint('active', ['done-change', 'a'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['a', 'done-change']);
+    expect(findChange(result, 'done-change')?.blockers).toEqual(['ghost']);
+    expect(result.next).toMatchObject({ change: 'a' });
+  });
+
+  it('suggests the first ready row of the active sprint', () => {
+    const result = board({
+      changes: [change('a', 'done'), change('b', 'blocked'), change('c', 'backlog'), change('d', 'backlog')],
+      epics: [
+        epic('a'),
+        epic('b', { priority: 'p0' }),
+        epic('c', { priority: 'p2' }),
+        epic('d', { priority: 'p1' }),
+      ],
+      sprints: [sprint('active', ['a', 'b', 'c', 'd'], { status: 'active' })],
+    });
+
+    expect(result.sprints[0]!.changes.map((item) => item.slug)).toEqual(['d', 'c', 'b', 'a']);
+    expect(result.next).toMatchObject({ change: 'd', sprint: 'active' });
+  });
+
+  it.each(['paused-one', 'child', 'done-one'] as const)('skips an active sprint without a ready row (%s)', (slug) => {
+    const alphaRows: Record<'paused-one' | 'child' | 'done-one', { status: DeliveryStatus; meta: Record<string, unknown> }> = {
+      'paused-one': { status: 'paused', meta: {} },
+      child: { status: 'backlog', meta: { deps: ['ghost'] } },
+      'done-one': { status: 'done', meta: {} },
+    };
+    const row = alphaRows[slug];
+    const result = board({
+      changes: [change(slug, row.status), change('ready-one', 'backlog')],
+      epics: [epic(slug, row.meta), epic('ready-one')],
+      sprints: [
+        sprint('alpha', [slug], { status: 'active' }),
+        sprint('beta', ['ready-one'], { status: 'active' }),
+      ],
+    });
+
+    expect(result.next).toMatchObject({ change: 'ready-one', sprint: 'beta' });
+  });
+
+  it('falls back to planned sprints in order', () => {
+    const result = board({
+      changes: [change('paused-one', 'paused'), change('planned-ready'), change('later')],
+      epics: [epic('paused-one'), epic('planned-ready'), epic('later')],
+      sprints: [
+        sprint('alpha', ['paused-one']),
+        sprint('beta', ['planned-ready']),
+        sprint('gamma', ['later']),
+      ],
+    });
+
+    expect(result.next).toEqual({
+      change: 'planned-ready',
+      sprint: 'beta',
+      reason: 'first pending unblocked change in planned sprint',
+    });
+  });
+
+  it('returns no suggestion when active sprints have no ready row', () => {
+    const result = board({
+      changes: [change('paused-one', 'paused'), change('ready'), change('loose')],
+      epics: [epic('paused-one'), epic('ready'), epic('loose')],
+      sprints: [
+        sprint('alpha', ['paused-one'], { status: 'active' }),
+        sprint('beta', ['ready']),
+      ],
+    });
+
+    expect(result.next).toBeNull();
+  });
+
+  it('keeps next and relative order through the gaps filter', () => {
+    const withSignals = board({
+      changes: [change('flagged'), change('urgent'), change('plain')],
+      epics: [
+        epic('flagged', { priority: 'p0', gaps: [{ flag: 'api' }] }),
+        epic('urgent', { priority: 'p1' }),
+        epic('plain', { priority: 'p3', requires: ['prd'] }),
+      ],
+      sprints: [sprint('active', ['flagged', 'urgent', 'plain'], { status: 'active' })],
+    });
+    const filtered = filterMirrorGaps(withSignals);
+    const reordered = board({
+      changes: [change('urgent'), change('flagged')],
+      epics: [
+        epic('urgent', { priority: 'p0' }),
+        epic('flagged', { priority: 'p1', gaps: [{ flag: 'api' }] }),
+      ],
+      sprints: [sprint('active', ['urgent', 'flagged'], { status: 'active' })],
+    });
+    const filteredReordered = filterMirrorGaps(reordered);
+
+    expect(withSignals.sprints[0]!.changes.map((item) => item.slug)).toEqual(['flagged', 'urgent', 'plain']);
+    expect(filtered.sprints[0]!.changes.map((item) => item.slug)).toEqual(['flagged', 'plain']);
+    expect(filtered.next).toBe(withSignals.next);
+    expect(filtered.next).toMatchObject({ change: 'flagged' });
+    expect(filteredReordered.sprints[0]!.changes.map((item) => item.slug)).toEqual(['flagged']);
+    expect(filteredReordered.next).toMatchObject({ change: 'urgent' });
+  });
+
+  it('handles a long chain and overlapping cycles', () => {
+    const chainSlugs = Array.from({ length: 200 }, (_, at) => `c${199 - at}`);
+    const chain = board({
+      changes: chainSlugs.map((slug) => change(slug)),
+      epics: chainSlugs.map((slug) => {
+        const at = Number(slug.slice(1));
+        const meta: Record<string, unknown> = at === 199 ? { priority: 'p0' } : {};
+        if (at > 0) meta.deps = [`c${at - 1}`];
+        return epic(slug, meta);
+      }),
+      sprints: [sprint('active', chainSlugs, { status: 'active' })],
+    });
+    const cycles = board({
+      changes: [change('tail'), change('z'), change('child'), change('x'), change('y')],
+      epics: [
+        epic('tail', { deps: ['z', 'child'] }),
+        epic('z', { deps: ['y'] }),
+        epic('child', { deps: ['x'] }),
+        epic('x', { deps: ['y'] }),
+        epic('y', { deps: ['x', 'z'] }),
+      ],
+      sprints: [sprint('active', ['tail', 'z', 'child', 'x', 'y'], { status: 'active' })],
+    });
+
+    expect(chain.sprints[0]!.changes.map((item) => item.slug)).toEqual(
+      Array.from({ length: 200 }, (_, at) => `c${at}`),
+    );
+    expect(cycles.sprints[0]!.changes.map((item) => item.slug)).toEqual(['child', 'tail', 'z', 'x', 'y']);
+  });
+
+  it('emits priority only for a valid value on a live epic', () => {
+    const result = board({
+      changes: [change('live'), change('junk'), change('plain'), change('retired', 'completed', true)],
+      epics: [
+        epic('live', { priority: 'p0' }),
+        epic('junk', { priority: 'P0' }),
+        epic('plain'),
+        { ...epic('retired', { priority: 'p1' }), deletedAt: '2026-01-01T00:00:00Z' },
+      ],
+      sprints: [sprint('active', ['live', 'junk', 'plain', 'retired'], { status: 'active' })],
+    });
+
+    expect(findChange(result, 'live')?.priority).toBe('p0');
+    for (const slug of ['junk', 'retired', 'plain']) {
+      expect('priority' in findChange(result, slug)!).toBe(false);
+    }
+  });
+});
+
 describe('filterMirrorGaps', () => {
   it('keeps the same envelope and filters change arrays to gaps, missing, or blockers', () => {
     const result = board({

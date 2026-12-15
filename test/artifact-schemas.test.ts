@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ArtifactEngine } from '../src/artifacts/engine.js';
 import { ARTIFACT_META_DOCS, ARTIFACT_META_SCHEMAS, validateMetaForType } from '../src/artifacts/schemas.js';
-import { BUILTIN_ARTIFACT_TYPES } from '../src/artifacts/types.js';
+import { BUILTIN_ARTIFACT_TYPES, PRIORITIES } from '../src/artifacts/types.js';
 import { initWorkspace } from '../src/workspace/init.js';
 import { makeTempProject } from './helpers.js';
 
@@ -157,6 +157,72 @@ describe('artifact metadata schemas', () => {
       type: 'epic',
       name: 'rejects non-string tier',
       meta: { tier: 3 },
+      valid: false,
+    },
+    {
+      type: 'epic',
+      name: 'accepts priority p0',
+      meta: { priority: 'p0' },
+      valid: true,
+    },
+    {
+      type: 'epic',
+      name: 'accepts priority p1',
+      meta: { priority: 'p1' },
+      valid: true,
+    },
+    {
+      type: 'epic',
+      name: 'accepts priority p2',
+      meta: { priority: 'p2' },
+      valid: true,
+    },
+    {
+      type: 'epic',
+      name: 'accepts priority p3',
+      meta: { priority: 'p3' },
+      valid: true,
+    },
+    {
+      type: 'epic',
+      name: 'accepts priority omitted',
+      meta: { deps: ['core/change-a'] },
+      valid: true,
+    },
+    {
+      type: 'epic',
+      name: 'rejects priority outside the scale',
+      meta: { priority: 'p4' },
+      valid: false,
+    },
+    {
+      type: 'epic',
+      name: 'rejects uppercase priority',
+      meta: { priority: 'P0' },
+      valid: false,
+    },
+    {
+      type: 'epic',
+      name: 'rejects empty-string priority',
+      meta: { priority: '' },
+      valid: false,
+    },
+    {
+      type: 'epic',
+      name: 'rejects null priority',
+      meta: { priority: null },
+      valid: false,
+    },
+    {
+      type: 'epic',
+      name: 'rejects numeric priority',
+      meta: { priority: 1 },
+      valid: false,
+    },
+    {
+      type: 'epic',
+      name: 'rejects boolean priority',
+      meta: { priority: true },
       valid: false,
     },
     {
@@ -334,6 +400,77 @@ describe('artifact schema registration via engine', () => {
         meta: { gaps: [{ note: 'missing flag' }] },
       }),
     ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  });
+
+  it('persists each supported priority through create and metadata replacement', async () => {
+    for (const priority of PRIORITIES) {
+      const created = await engine.create({
+        type: 'epic',
+        title: `Priority Level ${priority}`,
+        body: 'x',
+        meta: { priority },
+      });
+      expect((await engine.readById(created.frontmatter.id)).frontmatter.meta.priority).toBe(priority);
+
+      const next = PRIORITIES[(PRIORITIES.indexOf(priority) + 1) % PRIORITIES.length];
+      await engine.update(created.frontmatter.id, { meta: { priority: next } });
+      expect((await engine.readById(created.frontmatter.id)).frontmatter.meta.priority).toBe(next);
+    }
+  });
+
+  it('rejects an invalid priority without creating an epic', async () => {
+    for (const priority of ['P0', 'p4', '', null, 1, true]) {
+      await expect(
+        engine.create({ type: 'epic', title: 'Invalid Priority', body: 'x', meta: { priority } }),
+      ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    }
+    expect(engine.list({ type: 'epic' })).toHaveLength(0);
+  });
+
+  it('names the accepted priority values when rejecting an invalid one', async () => {
+    const error = await engine
+      .create({ type: 'epic', title: 'Named Levels', body: 'x', meta: { priority: 'p4' } })
+      .then(
+        () => null,
+        (err: { code: string; details: { issues: Array<{ message: string }> } }) => err,
+      );
+    expect(error?.code).toBe('VALIDATION_FAILED');
+    expect(error?.details.issues.map((issue) => issue.message).join(' ')).toMatch(
+      /p0[\s\S]*p1[\s\S]*p2[\s\S]*p3/,
+    );
+  });
+
+  it('leaves revision and metadata untouched when an update carries an invalid priority', async () => {
+    const created = await engine.create({
+      type: 'epic',
+      title: 'Untouched Priority',
+      body: 'x',
+      meta: { priority: 'p1', deps: ['other'], tier: 's' },
+    });
+
+    await expect(
+      engine.update(created.frontmatter.id, { meta: { priority: 'p4' } }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+
+    const reread = await engine.readById(created.frontmatter.id);
+    expect(reread.frontmatter.revision).toBe(1);
+    expect(reread.frontmatter.meta).toEqual({ priority: 'p1', deps: ['other'], tier: 's' });
+  });
+
+  it('keeps priority on a title-only update and clears it when metadata is replaced without the key', async () => {
+    const created = await engine.create({
+      type: 'epic',
+      title: 'Replaceable Priority',
+      body: 'x',
+      meta: { priority: 'p1' },
+    });
+
+    const retitled = await engine.update(created.frontmatter.id, { title: 'Replaceable Priority II' });
+    expect(retitled.frontmatter.meta.priority).toBe('p1');
+
+    const cleared = await engine.update(created.frontmatter.id, { meta: {} });
+    expect(cleared.frontmatter.meta).toEqual({});
+    expect('priority' in cleared.frontmatter.meta).toBe(false);
   });
 
   it('preserves sprint metadata fields through create and update round-trips', async () => {

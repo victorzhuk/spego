@@ -57,6 +57,30 @@ local function taskList(title: string): any
 	return { { externalId = "t1", title = title, status = "pending" } }
 end
 
+-- The board renders each section as one tern.ui.table; find the first by its cols.
+local function findTableNode(node: any): any
+	if type(node) ~= "table" then
+		return nil
+	end
+	if type(node.props) == "table" and type(node.props.cols) == "table" then
+		return node
+	end
+	if type(node.main) == "table" then
+		return findTableNode(node.main)
+	end
+	for _, list in { node.spans, node.children } do
+		if type(list) == "table" then
+			for _, child in list do
+				local hit = findTableNode(child)
+				if hit ~= nil then
+					return hit
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function loadBoard(board: any): any
 	T.json("board-token", board)
 	local base = #T.requests()
@@ -292,4 +316,87 @@ do
 	local renders = T.renderCount()
 	T.assert(T.key(st, "escape") == false, "escape with closed details is unhandled")
 	T.eq(T.renderCount(), renders, "escape with closed details renders nothing")
+end
+
+-- scenario 8: pri column placement, per-level tones, and priority details
+do
+	local function sprintP(changes: { any }): any
+		return { slug = "sP", title = "Priority", status = "active", complete = false, changes = changes, missing = {} }
+	end
+
+	local p0 = changeRow("c1", "one", "Alpha One", "in-progress")
+	p0.priority = "p0"
+	local plain = changeRow("c2", "two", "Beta Two", "backlog")
+	local st = loadBoard(validBoard({ sprintP({ p0, plain }) }, {}))
+
+	local tableNode = findTableNode(T.view(st))
+	T.assert(tableNode ~= nil, "sprint table node missing")
+	T.eq(tableNode.props.cols[1].id, "id", "first column stays id")
+	T.eq(tableNode.props.cols[2].id, "pri", "pri column follows id")
+	T.eq(tableNode.props.cols[3].id, "change", "change column follows pri")
+	T.eq(tableNode.props.cols[2].priority, nil, "pri column carries no hide priority")
+	T.eq(tableNode.props.rows[1][2].text, "p0", "p0 row keeps its own text")
+	T.eq(tableNode.props.rows[1][2].tone, "strong error", "p0 tone is strong error")
+	T.eq(tableNode.props.rows[2][2].text, "—", "unset row reads as an em dash")
+	T.eq(tableNode.props.rows[2][2].tone, "muted", "unset tone is muted")
+
+	for _, v in { { pri = "p1", tone = "strong" }, { pri = "p2", tone = nil }, { pri = "p3", tone = "muted" } } do
+		local row = changeRow("c1", "one", "Alpha One", "in-progress")
+		row.priority = v.pri
+		local scoped = loadBoard(validBoard({ sprintP({ row }) }, {}))
+		local cell = findTableNode(T.view(scoped)).props.rows[1][2]
+		T.eq(cell.text, v.pri, v.pri .. " keeps its own text")
+		T.eq(cell.tone, v.tone, v.pri .. " tone")
+	end
+end
+
+-- scenario 9: the details carry a priority row for selected and unset rows
+do
+	local p0 = changeRow("c1", "one", "Alpha One", "in-progress")
+	p0.priority = "p0"
+	local plain = changeRow("c2", "two", "Beta Two", "backlog")
+	local changes = { p0, plain }
+	local sprint = { slug = "sP", title = "Priority", status = "active", complete = false, changes = changes, missing = {} }
+	local st = loadBoard(validBoard({ sprint }, {}))
+
+	T.key(st, "d")
+	local details = T.find(T.view(st), "d-priority")
+	T.assert(details ~= nil, "details carry a priority row")
+	local txt = T.text(details)
+	T.assert(string.find(txt, "priority", 1, true) ~= nil, "details priority row names the field")
+	T.assert(string.find(txt, "p0", 1, true) ~= nil, "selected p0 row shows its level")
+
+	T.event(st, { ev = "action", act = "select", value = "sprint:sP\tc2" })
+	details = T.find(T.view(st), "d-priority")
+	txt = T.text(details)
+	T.assert(string.find(txt, "—", 1, true) ~= nil, "unset row reads as an em dash in details")
+	T.assert(string.find(txt, "p0", 1, true) == nil, "unset details must not keep the previous level")
+end
+
+-- scenario 10: selection keeps pointing at the same row when a refresh reorders
+do
+	local c1 = changeRow("c1", "one", "Alpha One", "in-progress")
+	c1.priority = "p3"
+	local c2 = changeRow("c2", "two", "Beta Two", "in-progress")
+	c2.priority = "p0"
+	local sprint = { slug = "sP", title = "Priority", status = "active", complete = false, changes = { c1, c2 }, missing = {} }
+	local st = loadBoard(validBoard({ sprint }, {}))
+
+	T.key(st, "d")
+	local txt = T.text(T.find(T.view(st), "d-priority"))
+	T.assert(string.find(txt, "p3", 1, true) ~= nil, "details open on c1 before refresh")
+
+	local reordered = { slug = "sP", title = "Priority", status = "active", complete = false, changes = { c2, c1 }, missing = {} }
+	T.json("board-pri-reordered", validBoard({ reordered }, {}))
+	T.key(st, "r")
+	T.complete(T.pending(), ok("{}"))
+	T.eq(T.pending(), 1, "refresh starts one board request")
+	T.complete(T.pending(), ok("board-pri-reordered"))
+	local tableNode = findTableNode(T.view(st))
+	T.assert(tableNode ~= nil, "refreshed board renders the sprint table")
+	T.eq(tableNode.props.rows[1][1].text, "c2", "refreshed board lists c2 first")
+	T.eq(tableNode.props.rows[2][1].text, "c1", "refreshed board lists c1 second")
+	txt = T.text(T.find(T.view(st), "d-priority"))
+	T.assert(string.find(txt, "p3", 1, true) ~= nil, "selection keeps c1 after the reorder")
+	T.assert(string.find(txt, "p0", 1, true) == nil, "reordered refresh must not switch details to c2")
 end

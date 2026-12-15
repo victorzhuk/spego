@@ -170,6 +170,24 @@ local function signalsSpan(ch: any): any
 	return tern.ui.span(table.concat(parts, " · "), nil)
 end
 
+-- pri cell mirrors the CLI's level colors; an unset or invalid priority reads as an em dash.
+local function priSpan(ch: any): any
+	local pri = ch.priority
+	if pri == "p0" then
+		return tern.ui.span("p0", "strong error")
+	end
+	if pri == "p1" then
+		return tern.ui.span("p1", "strong")
+	end
+	if pri == "p2" then
+		return tern.ui.span("p2", nil)
+	end
+	if pri == "p3" then
+		return tern.ui.span("p3", "muted")
+	end
+	return tern.ui.span("—", "muted")
+end
+
 local function warningText(w: any): string
 	if type(w) == "string" then
 		return w
@@ -298,6 +316,7 @@ end
 local function boardTable(changes: { any }, section: string, priced: boolean): any
 	local cols: { any } = {
 		{ id = "id", head = "id" },
+		{ id = "pri", head = "pri", align = "center" },
 		{ id = "change", head = "change", grow = 1 },
 		{ id = "signals", head = "signals", priority = -2 },
 		{ id = "status", head = "status", align = "center" },
@@ -311,6 +330,7 @@ local function boardTable(changes: { any }, section: string, priced: boolean): a
 	for _, ch in changes do
 		local cells: { any } = {
 			tern.ui.span(tostring(ch.id or "?"), "muted"),
+			priSpan(ch),
 			tern.ui.span(tostring(ch.slug or "?"), nil),
 			signalsSpan(ch),
 			statusSpan(ch),
@@ -524,6 +544,9 @@ local function validateChange(ch: any, path: string): string?
 	end
 	if ch.planState ~= nil and ch.planState ~= "planned" and ch.planState ~= "none" then
 		return path .. ".planState must be planned or none"
+	end
+	if ch.priority ~= nil and ch.priority ~= "p0" and ch.priority ~= "p1" and ch.priority ~= "p2" and ch.priority ~= "p3" then
+		return path .. ".priority must be p0, p1, p2, or p3"
 	end
 	return nil
 end
@@ -958,6 +981,7 @@ local function renderDetails(st: State): any?
 	}
 	table.insert(children, detailRow("slug", tostring(ch.slug or "-"), "d-slug"))
 	table.insert(children, detailRow("status", displayStatus(ch.status), "d-status"))
+	table.insert(children, detailRow("priority", ch.priority ~= nil and ch.priority or "—", "d-priority"))
 	if ch.group ~= nil then
 		table.insert(children, detailRow("track", tostring(ch.group), "d-track"))
 	end

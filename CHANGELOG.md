@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Epic `priority` (`p0` to `p3`) ranks the board: each sprint and the ungrouped list stack ready rows first, then rows waiting on a same-scope dependency, then blocked or paused rows, then finished rows, by effective priority. The CLI board and the Tern plugin show a `pri` column, and groom judges the level. This breaks compatibility for existing board consumers that rely on the previous row order or column positions.
+
 ## [0.36.0] - 2026-11-18
 
 ### Changed

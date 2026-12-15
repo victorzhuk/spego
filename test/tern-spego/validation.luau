@@ -208,6 +208,21 @@ end)
 addVariant("missing scalar entry", function(b: any)
 	b.sprints[1].changes[1].missing = { 5 }
 end)
+addVariant("change priority p4", function(b: any)
+	b.sprints[1].changes[1].priority = "p4"
+end)
+addVariant("change priority P0", function(b: any)
+	b.sprints[1].changes[1].priority = "P0"
+end)
+addVariant("change priority number", function(b: any)
+	b.sprints[1].changes[1].priority = 5
+end)
+addVariant("change priority null", function(b: any)
+	b.sprints[1].changes[1].priority = tern.json.null
+end)
+addVariant("ungrouped priority p4", function(b: any)
+	b.ungrouped[1].priority = "p4"
+end)
 
 for _, v in malformedVariants do
 	scenario("rejects " .. v.name, function()
@@ -216,6 +231,18 @@ for _, v in malformedVariants do
 		T.assert(t:find("Sprint One", 1, true) ~= nil, "previous board should stay rendered")
 		T.assert(t:find("loading", 1, true) == nil, "loading should clear after failed refresh")
 		T.assert(hasDiagnostic(t), "view should carry a diagnostic after malformed refresh")
+		if v.name == "change priority p4" then
+			T.assert(
+				t:find("sprints[1].changes[1].priority must be p0, p1, p2, or p3", 1, true) ~= nil,
+				"exact sprint priority message expected"
+			)
+		end
+		if v.name == "ungrouped priority p4" then
+			T.assert(
+				t:find("ungrouped[1].priority must be p0, p1, p2, or p3", 1, true) ~= nil,
+				"exact ungrouped priority message expected"
+			)
+		end
 	end)
 end
 
@@ -298,6 +325,21 @@ scenario("accepts zero counts", function()
 	local t = initialText(b)
 	T.assert(t:find("Sprint One", 1, true) ~= nil, "board should render")
 	T.assert(not hasDiagnostic(t), "no diagnostic expected")
+end)
+
+scenario("accepts each priority level and an absent one", function()
+	for _, pri in { "p0", "p1", "p2", "p3" } do
+		local b = validBoard()
+		b.sprints[1].changes[1].priority = pri
+		b.ungrouped[1].priority = pri
+		local t = initialText(b)
+		T.assert(t:find("Sprint One", 1, true) ~= nil, "board should render with priority " .. pri)
+		T.assert(not hasDiagnostic(t), "no diagnostic expected for " .. pri)
+	end
+	local b = validBoard()
+	local t = initialText(b)
+	T.assert(t:find("Sprint One", 1, true) ~= nil, "board should render without priority")
+	T.assert(not hasDiagnostic(t), "no diagnostic expected without priority")
 end)
 
 scenario("accepts and renders 2/10", function()

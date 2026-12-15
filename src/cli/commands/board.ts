@@ -1,5 +1,6 @@
 import type { Command } from 'commander';
 import { styleText } from 'node:util';
+import type { Priority } from '../../artifacts/types.js';
 import { loadBoardState } from '../../delivery/load.js';
 import { SpegoError } from '../../errors.js';
 import {
@@ -30,8 +31,8 @@ interface BoardOptions {
   sync?: boolean;
   fresh?: boolean;
 }
-const BOARD_COLUMNS = ['id', 'change', 'status', 'tasks', 'plan', 'signals'];
-const PRICED_BOARD_COLUMNS = ['id', 'change', 'status', 'tasks', 'plan', 'hours', 'signals'];
+const BOARD_COLUMNS = ['id', 'pri', 'change', 'status', 'tasks', 'plan', 'signals'];
+const PRICED_BOARD_COLUMNS = ['id', 'pri', 'change', 'status', 'tasks', 'plan', 'hours', 'signals'];
 const DEFAULT_TERMINAL_WIDTH = 120;
 const PANEL_CHROME_WIDTH = 4; // "│ " prefix + " │" suffix
 
@@ -111,7 +112,7 @@ function renderBoard(board: MirrorBoard, input: MirrorInput, plain: boolean, ner
   const totalWidth = Math.max(0, budget - PANEL_CHROME_WIDTH);
   const row = (change: MirrorChange) => changeRow(change, priced, sourcesBySlug.get(change.slug), icons, planGlyphs);
   const rowsByColumn = sections.flatMap((section) => section.changes.map(row));
-  const widths = columnWidths(columns, rowsByColumn, { maxWidth: 36, totalWidth, protect: [1] });
+  const widths = columnWidths(columns, rowsByColumn, { maxWidth: 36, totalWidth, protect: [columns.indexOf('change')] });
   const warningRows = aggregateWarningRows(board.warnings);
   const warningWidths = columnWidths(['code', 'message'], warningRows, { maxWidth: totalWidth, totalWidth });
   // Every panel — each sprint's table, Warnings, and the title rail — shares one width, capped
@@ -137,7 +138,7 @@ function renderBoard(board: MirrorBoard, input: MirrorInput, plain: boolean, ner
   } else {
     for (const section of sections) {
       const table = renderTable(columns, section.changes.map(row), { widths });
-      lines.push(renderPanelSection(section.title, table, panelWidth, plain, section.finished, (l) => styleChangeRows(l, section.changes)));
+      lines.push(renderPanelSection(section.title, table, panelWidth, plain, section.finished, (l, fin) => styleChangeRows(l, section.changes, widths, columns.indexOf('pri'), plain, fin)));
       lines.push('');
     }
   }
@@ -336,9 +337,10 @@ function tableWidth(widths: number[]): number {
  * Wraps `table` in a panel with `title` embedded in the top rail. Every line
  * is padded to `width` before `styleRows` runs, so strikethrough/dim spans
  * the full row instead of stopping where ANSI-inflated `.length` would
- * otherwise defeat `renderPanel`'s own padding. A `finished` section renders
- * fully dim with no bold/underline title — the muted state for a closed
- * sprint shown only via `--closed`. `title` is truncated here, matching
+ * otherwise defeat `renderPanel`'s own padding. A `finished` section keeps
+ * its muted look — dim, non-bold title, and `styleRows` dimming the table
+ * chrome while satisfied rows stay struck — for a closed sprint shown only
+ * via `--closed`. `title` is truncated here, matching
  * `renderPanel`'s own truncation exactly, so the bold/dim `replace` below
  * still finds it — `renderPanel` truncating internally on a mismatched
  * string would leave the title unstyled.
@@ -349,16 +351,12 @@ function renderPanelSection(
   width: number,
   plain: boolean,
   finished: boolean,
-  styleRows?: (lines: string[]) => string[],
+  styleRows?: (lines: string[], finished: boolean) => string[],
 ): string {
   const shownTitle = truncate(title, Math.max(0, width - 2));
   // Pad on the unstyled line: styling happens after, so padRight measures raw length and the right rail stays aligned.
   const padded = table.split('\n').map((line) => padRight(line, width));
-  const body = plain
-    ? padded
-    : finished
-      ? padded.map((line) => styleText('dim', line))
-      : (styleRows?.(padded) ?? padded);
+  const body = plain ? padded : (styleRows?.(padded, finished) ?? padded);
   const panel = renderPanel(shownTitle, body, { width });
   if (plain) return panel;
   const lines = panel.split('\n');
@@ -366,15 +364,29 @@ function renderPanelSection(
   return lines.join('\n');
 }
 
-/** Body lines line up 1:1 with `changes`: line i+2 is changes[i]. A satisfied row (done/completed) is struck through even if it still carries a blocker. */
-function styleChangeRows(lines: string[], changes: MirrorChange[]): string[] {
-  const header = lines.slice(0, 2);
+const PRIORITY_STYLES: Partial<Record<Priority, Parameters<typeof styleText>[0]>> = {
+  p0: ['bold', 'red'],
+  p1: 'yellow',
+  p3: 'dim',
+};
+
+/**
+ * Body lines line up 1:1 with `changes`: line i+2 is changes[i]. A satisfied row (done/completed) is struck through even if it still carries a blocker. On other unblocked rows the `pri` cell gains its level's color after padding; the cell's trailing pad bytes stay unstyled. A `finished` (closed) section keeps its muted look: header and divider dim, and any row that is not satisfied dims instead of gaining color.
+ */
+function styleChangeRows(lines: string[], changes: MirrorChange[], widths: number[], priorityColumn: number, plain: boolean, finished = false): string[] {
+  const header = finished ? lines.slice(0, 2).map((line) => styleText('dim', line)) : lines.slice(0, 2);
   const body = lines.slice(2).map((line, index) => {
     const change = changes[index];
-    if (!change) return line;
+    if (!change) return finished ? styleText('dim', line) : line;
     if (isSatisfied(change.status)) return styleText(['strikethrough', 'dim'], line);
-    if (change.blockers.length > 0) return styleText('dim', line);
-    return line;
+    if (change.blockers.length > 0 || finished) return styleText('dim', line);
+    if (plain) return line;
+    const style = change.priority === undefined ? undefined : PRIORITY_STYLES[change.priority];
+    if (style === undefined) return line;
+    const start = widths.slice(0, priorityColumn).reduce((sum, w) => sum + w + 2, 0);
+    const cell = line.slice(start, start + widths[priorityColumn]!);
+    const text = cell.replace(/\s+$/, '');
+    return line.slice(0, start) + styleText(style, text) + cell.slice(text.length) + line.slice(start + widths[priorityColumn]!);
   });
   return [...header, ...body];
 }
@@ -431,6 +443,7 @@ function changeRow(change: MirrorChange, priced: boolean, source: MirrorSourceCh
     : deliveryStatusLabel(change.status);
   const row = [
     change.id,
+    change.priority ?? '—',
     change.slug,
     status,
     formatTasks(source),

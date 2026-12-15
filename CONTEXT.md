@@ -10,10 +10,11 @@ _Avoid_: ticket, issue, task (a task is a checklist item inside a change)
 
 **Epic**:
 A spego artifact mirroring exactly one Change, carrying deps on other Changes, links to supporting artifacts, and gap flags.
+Its optional `priority` records urgency from `p0` (highest) to `p3` (lowest). Unset sorts last when comparing priority.
 _Avoid_: change-map, card, mirror entry
 
 **Sprint**:
-A `sprint-plan` artifact owning an ordered list of Changes that together form one releasable, testable unit; the board and `--json` list each sprint's changes in execution (dependency) order.
+A `sprint-plan` artifact owning an ordered list of Changes that together form one releasable, testable unit. The board and `--json` show execution (stack) order: readiness bands first, then priority among placeable Changes. Stored position breaks the final tie.
 _Avoid_: milestone, iteration, release train
 
 **Mirror**:
@@ -34,6 +35,7 @@ _Avoid_: dependency (the declared edge; a Blocker is its unsatisfied consequence
 
 **Group**:
 A change's conflict track — the epic's `track` meta, set by groom from file/subsystem overlap. Changes sharing a Group are expected to conflict and run sequentially; changes in different Groups are parallel-safe. A pending change with no track shows `?` (run groom); a `done`/`completed` change shows `—`.
+Groups do not set row order. Stack order applies inside each Sprint and separately in the ungrouped list.
 _Avoid_: wave, parallel lane (same Group now means conflict, the inverse of the old wave meaning)
 
 **Flow**:
@@ -80,6 +82,7 @@ _Avoid_: overrun, variance, error, drift (reserved for the Mirror lagging OpenSp
 
 - An **Epic** mirrors exactly one **Change**; a Change has at most one Epic.
 - An **Epic** declares zero or more dependencies on other **Changes**.
+- An **Epic** stores only its own `priority`. A `sprint-plan` carries no priority. The **Mirror** derives effective priority by passing urgency from unfinished Changes that are neither blocked nor paused to their in-scope prerequisites, ignoring edges that touch a cycle member.
 - A **Sprint** owns zero or more **Changes**; a Change belongs to at most one Sprint.
 - The **Mirror** is derived — never stored as a whole — from Epics, Sprints, and adapter state.
 - A **Gap** belongs to one **Epic**; a **Blocker** is computed, never written.

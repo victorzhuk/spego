@@ -21,6 +21,17 @@ function stripAnsi(value: string): string {
   return value.replace(ANSI_PATTERN, '');
 }
 
+/** Every panel body line must share the first panel rail's stripped width. */
+function expectRailsAligned(stdout: string): void {
+  const lines = stdout.split('\n');
+  const rail = lines.find((line) => stripAnsi(line).startsWith('╭─'))!;
+  for (const line of lines) {
+    if (stripAnsi(line).endsWith('│')) {
+      expect(stripAnsi(line).length).toBe(stripAnsi(rail).length);
+    }
+  }
+}
+
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
@@ -149,7 +160,7 @@ async function setupStyledPanelFixture(sprintTitle = 'Sprint 1'): Promise<string
   return root;
 }
 
-/** Every change satisfied, so the sprint is `complete` and hidden by default — visible, fully dim, only via `--closed`. */
+/** Every change satisfied, so the sprint is `complete` and hidden by default — visible with dim chrome and struck rows only via `--closed`. */
 async function setupFinishedPanelFixture(sprintTitle: string): Promise<string> {
   const root = await setupOpenSpecWorkspace();
   await createChangeEpic(root, 'ship-api', { tasks: '- [x] design\n' });
@@ -245,6 +256,99 @@ async function setupPricedBoardFixture(): Promise<string> {
   return root;
 }
 
+/** Sprint 1 stores `plain` before `urgent`; stack order must lift `urgent` (p0) to the front. */
+async function setupPriorityFixture(): Promise<string> {
+  const root = await setupOpenSpecWorkspace();
+  await createChangeEpic(root, 'urgent', { tasks: '- [ ] build\n', meta: { priority: 'p0' } });
+  await createChangeEpic(root, 'plain', { tasks: '- [ ] build\n', meta: {} });
+  await createArtifact(root, 'sprint-plan', 'Sprint 1', {
+    status: 'active',
+    startDate: '2026-01-01',
+    changes: ['plain', 'urgent'],
+  });
+  return root;
+}
+
+/**
+ * M21: stored shuffled so stack order must lift `flagged` (p0, gap) ahead of
+ * `urgent` (p1), with `plain` (p3, missing prd) trailing. `flagged` and
+ * `plain` carry gap signals, `urgent` none, so the gaps filter keeps two
+ * rows whose relative order proves stack-order survivorship.
+ */
+async function setupGapsOrderFixture(): Promise<string> {
+  const root = await setupOpenSpecWorkspace();
+  await createChangeEpic(root, 'plain', { tasks: '- [ ] build\n', meta: { priority: 'p3', requires: ['prd'] } });
+  await createChangeEpic(root, 'urgent', { tasks: '- [ ] build\n', meta: { priority: 'p1' } });
+  await createChangeEpic(root, 'flagged', { tasks: '- [ ] build\n', meta: { priority: 'p0', gaps: [{ flag: 'api' }] } });
+  await createArtifact(root, 'sprint-plan', 'Sprint 1', {
+    status: 'active',
+    startDate: '2026-01-01',
+    changes: ['plain', 'urgent', 'flagged'],
+  });
+  return root;
+}
+
+/**
+ * M15: parent depends on a dangling ghost change and child on parent, so the
+ * sprint holds no ready row and `next` stays null.
+ */
+async function setupNoReadyRowFixture(): Promise<string> {
+  const root = await setupOpenSpecWorkspace();
+  await createChangeEpic(root, 'parent', { tasks: '- [ ] build\n', meta: { deps: ['ghost'] } });
+  await createChangeEpic(root, 'child', { tasks: '- [ ] build\n', meta: { deps: ['parent'] } });
+  await createArtifact(root, 'sprint-plan', 'Sprint 1', {
+    status: 'active',
+    startDate: '2026-01-01',
+    changes: ['child', 'parent'],
+  });
+  return root;
+}
+
+/**
+ * Alpha holds one paused change; beta and gamma are planned. Falling back to
+ * planned sprints happens only while no sprint is active, and a planned
+ * sprint without a ready row is skipped for the next one.
+ */
+async function setupPlannedFallbackFixture(alphaStatus: 'active' | 'planned'): Promise<string> {
+  const root = await setupOpenSpecWorkspace();
+  await createChangeEpic(root, 'paused-one', { tasks: '- [ ] build\n', meta: { status: 'paused' } });
+  await createChangeEpic(root, 'planned-ready', { tasks: '- [ ] build\n' });
+  await createChangeEpic(root, 'later', { tasks: '- [ ] build\n' });
+  await createArtifact(root, 'sprint-plan', 'Alpha', { status: alphaStatus, changes: ['paused-one'] });
+  await createArtifact(root, 'sprint-plan', 'Beta', { status: 'planned', changes: ['planned-ready'] });
+  await createArtifact(root, 'sprint-plan', 'Gamma', { status: 'planned', changes: ['later'] });
+  return root;
+}
+
+/** Six rows covering every priority level plus a blocked and a satisfied row, stored shuffled. */
+async function setupPriorityColorFixture(): Promise<string> {
+  const root = await setupOpenSpecWorkspace();
+  await createChangeEpic(root, 'crit', { tasks: '- [ ] build\n', meta: { priority: 'p0' } });
+  await createChangeEpic(root, 'high', { tasks: '- [ ] build\n', meta: { priority: 'p1' } });
+  await createChangeEpic(root, 'mid', { tasks: '- [ ] build\n', meta: { priority: 'p2' } });
+  await createChangeEpic(root, 'low', { tasks: '- [ ] build\n', meta: { priority: 'p3' } });
+  await createChangeEpic(root, 'stuck', { tasks: '- [ ] build\n', meta: { priority: 'p1', deps: ['ghost'] } });
+  await createChangeEpic(root, 'done-high', { tasks: '- [x] build\n', meta: { priority: 'p1' } });
+  await createArtifact(root, 'sprint-plan', 'Sprint 1', {
+    status: 'active',
+    startDate: '2026-01-01',
+    changes: ['low', 'done-high', 'crit', 'stuck', 'high', 'mid'],
+  });
+  return root;
+}
+
+/** All changes satisfied, so the finished sprint hides by default; `--closed` must keep its done rows struck with the pri cell readable. */
+async function setupClosedPriorityFixture(): Promise<string> {
+  const root = await setupOpenSpecWorkspace();
+  await createChangeEpic(root, 'done-tier', { tasks: '- [x] build\n', meta: { priority: 'p1' } });
+  await createChangeEpic(root, 'done-bare', { tasks: '- [x] build\n' });
+  await createArtifact(root, 'sprint-plan', 'Sprint 1', {
+    status: 'active',
+    changes: ['done-tier', 'done-bare'],
+  });
+  return root;
+}
+
 
 /**
  * Ladder fixture: priced workspace plus three history changes with recorded
@@ -334,14 +438,14 @@ describe('CLI board command', () => {
 
     expect(Object.keys(result)).toEqual(['sprints', 'ungrouped', 'warnings', 'next']);
     expect(result.sprints.map((sprint) => sprint.slug)).toEqual(['sprint-1']);
-    expect(result.sprints[0]!.changes.map((change) => change.slug)).toEqual(['add-api', 'add-ui']);
-    expect(result.sprints[0]!.changes[0]).toMatchObject({ slug: 'add-api' });
-    expect(result.sprints[0]!.changes[1]).toMatchObject({
+    expect(result.sprints[0]!.changes.map((change) => change.slug)).toEqual(['add-ui', 'add-api']);
+    expect(result.sprints[0]!.changes[0]).toMatchObject({
       slug: 'add-ui',
       blockers: [],
       missing: ['api'],
       gaps: [{ flag: 'api-contract', note: 'API artifact missing' }],
     });
+    expect(result.sprints[0]!.changes[1]).toMatchObject({ slug: 'add-api' });
     expect(result.sprints[0]!.changes[0]!.id).toMatch(/^c[0-9a-f]{4,}$/);
     expect(result.sprints[0]!.changes[1]!.id).toMatch(/^c[0-9a-f]{4,}$/);
     expect(result.sprints[0]!.changes[0]!.id).not.toBe(result.sprints[0]!.changes[1]!.id);
@@ -543,19 +647,45 @@ describe('CLI board command', () => {
     expect(widths.size).toBe(1);
   }, 30_000);
 
-  it('dims the whole panel including header and divider under --closed without breaking the rail', async () => {
+  it('dims the closed panel chrome, strikes its satisfied rows, and keeps the rail under --closed', async () => {
     const longTitle = 'Sprint 1: A deliberately long finished sprint title that outruns the table grid';
     const root = await setupFinishedPanelFixture(longTitle);
     const { stdout } = await spawnCli(['board', '--closed', '--cwd', root], root, { env: { FORCE_COLOR: '1' } });
-    expect(stdout).toContain('\x1b[2m');
 
     const lines = stdout.split('\n');
+    const titleLine = lines.find((line) => stripAnsi(line).startsWith('╭─'))!;
+    const headerIndex = lines.findIndex((line) => stripAnsi(line).includes('signals'));
+    const headerLine = lines[headerIndex]!;
+    const apiLine = lines.find((line) => line.includes('ship-api'))!;
+
+    expect(titleLine).toContain('\x1b[2m');
+    expect(titleLine).not.toContain('\x1b[9m');
+    expect(headerLine).toContain('\x1b[2m');
+    expect(headerLine).not.toContain('\x1b[9m');
+    expect(lines[headerIndex + 1]).toContain('\x1b[2m');
+    expect(apiLine).toContain('\x1b[9m');
+
     const start = lines.findIndex((line) => stripAnsi(line).startsWith('╭─'));
     expect(start).toBeGreaterThanOrEqual(0);
     const end = lines.findIndex((line, index) => index > start && /^╰─+╯$/.test(stripAnsi(line)));
     const panelLines = lines.slice(start, end + 1);
     const widths = new Set(panelLines.map((line) => stripAnsi(line).length));
     expect(widths.size).toBe(1);
+  }, 30_000);
+
+  it('keeps done-row strikethrough and the pri level readable in --closed output', async () => {
+    const root = await setupClosedPriorityFixture();
+    const hidden = await spawnCli(['board', '--cwd', root], root);
+    expect(hidden.stdout).not.toContain('done-tier');
+
+    const { stdout } = await spawnCli(['board', '--closed', '--cwd', root], root, { env: { FORCE_COLOR: '1', COLUMNS: '160' } });
+    const doneLine = stdout.split('\n').find((line) => line.includes('done-tier'))!;
+    expect(doneLine).toContain('\x1b[9m');
+    expect(stripAnsi(doneLine)).toContain('p1');
+
+    const { stdout: plain } = await spawnCli(['board', '--plain', '--closed', '--cwd', root], root, { env: { FORCE_COLOR: '1' } });
+    expect(plain).not.toContain('\x1b[');
+    expect(stripAnsi(plain).split('\n').find((line) => line.includes('done-tier'))).toContain('p1');
   }, 30_000);
 
   it('does not warn when archived changes sit in a live sprint', async () => {
@@ -901,7 +1031,7 @@ describe('CLI board command', () => {
     const { stdout } = await spawnCli(['board', '--cwd', root], root, { env: { COLUMNS: '160' } });
     const plain = stripAnsi(stdout);
 
-    expect(plain).toMatch(/id\s+change\s+status\s+tasks\s+plan\s+hours\s+signals/);
+    expect(plain).toMatch(/id\s+pri\s+change\s+status\s+tasks\s+plan\s+hours\s+signals/);
     expect(plain).toContain('4+?h');
     const untieredRow = plain.split('\n').find((line) => line.includes('untiered-c'))!;
     expect(untieredRow).toContain('?');
@@ -934,6 +1064,121 @@ describe('CLI board command', () => {
     const { stdout } = await spawnCli(['board', '--plain', '--cwd', root], root);
     expect(ANSI_PATTERN.test(stdout)).toBe(false);
     expect(stdout).toContain('4+?h');
+  }, 30_000);
+
+  it('renders the pri column after id with the level or an em dash', async () => {
+    const root = await setupPriorityFixture();
+    const { stdout } = await spawnCli(['board', '--plain', '--cwd', root], root, { env: { COLUMNS: '160' } });
+    const lines = stdout.split('\n');
+    const header = lines.find((line) => line.includes('pri') && line.includes('change'))!;
+    expect(header).toMatch(/id\s+pri\s+change\s+status/);
+    expect(header.indexOf('pri')).toBeGreaterThan(header.indexOf('id'));
+    expect(header.indexOf('pri')).toBeLessThan(header.indexOf('change'));
+    const priAt = header.indexOf('pri');
+    const changeAt = header.indexOf('change');
+    expect(lines.find((line) => line.includes('urgent'))!.slice(priAt, changeAt).trim()).toBe('p0');
+    expect(lines.find((line) => line.includes('plain'))!.slice(priAt, changeAt).trim()).toBe('—');
+
+    const { stdout: jsonOut } = await spawnCli(['--json', 'board', '--cwd', root], root);
+    const result = JSON.parse(jsonOut) as MirrorBoard;
+    expect(result.sprints[0]!.changes.map((change) => change.slug)).toEqual(['urgent', 'plain']);
+    expect(result.sprints[0]!.changes[0]!.priority).toBe('p0');
+    expect('priority' in result.sprints[0]!.changes[1]!).toBe(false);
+  }, 30_000);
+
+  it('plain output carries no ANSI codes and keeps rails aligned', async () => {
+    const root = await setupPriorityFixture();
+    const { stdout } = await spawnCli(['board', '--plain', '--cwd', root], root, { env: { FORCE_COLOR: '1' } });
+    expect(stdout).not.toContain('\x1b[');
+    expectRailsAligned(stdout);
+  }, 30_000);
+
+  it('colors the priority cell by level on unblocked unsatisfied rows', async () => {
+    const root = await setupPriorityColorFixture();
+    const colored = await spawnCli(['board', '--cwd', root], root, { env: { FORCE_COLOR: '1', COLUMNS: '160' } });
+    const uncolored = await spawnCli(['board', '--cwd', root], root, { env: { NO_COLOR: '1', COLUMNS: '160' } });
+    const coloredLine = (slug: string) => colored.stdout.split('\n').find((line) => line.includes(slug))!;
+    const uncoloredLine = (slug: string) => uncolored.stdout.split('\n').find((line) => line.includes(slug))!;
+
+    expect(coloredLine('crit')).toContain('\x1b[1m');
+    expect(coloredLine('crit')).toContain('\x1b[31m');
+    expect(coloredLine('high')).toContain('\x1b[33m');
+    expect(coloredLine('low')).toContain('\x1b[2m');
+    for (const slug of ['mid', 'stuck', 'done-high']) {
+      expect(coloredLine(slug)).not.toContain('\x1b[31m');
+      expect(coloredLine(slug)).not.toContain('\x1b[33m');
+    }
+    for (const slug of ['crit', 'high', 'mid', 'low', 'stuck', 'done-high']) {
+      expect(stripAnsi(coloredLine(slug))).toBe(uncoloredLine(slug));
+    }
+
+    const { stdout: jsonOut } = await spawnCli(['--json', 'board', '--cwd', root], root);
+    const result = JSON.parse(jsonOut) as MirrorBoard;
+    expect(result.sprints[0]!.changes.map((change) => change.slug)).toEqual(['crit', 'high', 'mid', 'low', 'stuck', 'done-high']);
+  }, 30_000);
+
+  it('strikes the priority of a satisfied row with the rest of the row', async () => {
+    const root = await setupPriorityColorFixture();
+    const { stdout } = await spawnCli(['board', '--cwd', root], root, { env: { FORCE_COLOR: '1', COLUMNS: '160' } });
+    const doneRow = stdout.split('\n').find((line) => line.includes('done-high'))!;
+    expect(doneRow).toContain('\x1b[9m');
+    expect(stripAnsi(doneRow)).toContain('p1');
+  }, 30_000);
+
+  it('keeps the slug and rails on a narrow terminal', async () => {
+    const root = await setupPriorityFixture();
+    const { stdout } = await spawnCli(['board', '--cwd', root], root, { env: { COLUMNS: '60' } });
+    expect(stdout).toContain('urgent');
+    expect(stdout).toContain('plain');
+    expectRailsAligned(stdout);
+
+    const priced = await setupPricedBoardFixture();
+    const pricedOut = await spawnCli(['board', '--cwd', priced], priced, { env: { COLUMNS: '60' } });
+    for (const slug of ['priced-a', 'priced-b', 'untiered-c', 'done-d']) {
+      expect(pricedOut.stdout).toContain(slug);
+    }
+    expectRailsAligned(pricedOut.stdout);
+  }, 30_000);
+
+  it('keeps stack order, next, and gaps filtering through the CLI', async () => {
+    const root = await setupGapsOrderFixture();
+    const board = await boardJson(root);
+    expect(board.sprints[0]!.changes.map((change) => change.slug)).toEqual(['flagged', 'urgent', 'plain']);
+    expect(board.next).toMatchObject({ change: 'flagged', sprint: 'sprint-1' });
+
+    const { stdout: gapsOut } = await spawnCli(['--json', 'board', '--gaps', '--cwd', root], root);
+    const gaps = JSON.parse(gapsOut) as MirrorBoard;
+    expect(gaps.sprints[0]!.changes.map((change) => change.slug)).toEqual(['flagged', 'plain']);
+    expect(gaps.next).toEqual(board.next);
+  }, 30_000);
+
+  it('gives no suggestion when an active sprint holds no ready row', async () => {
+    const root = await setupNoReadyRowFixture();
+    const board = await boardJson(root);
+    expect(board.sprints[0]!.changes.map((change) => change.slug)).toEqual(['child', 'parent']);
+    expect(board.next).toBeNull();
+
+    const { stdout } = await spawnCli(['board', '--cwd', root], root);
+    expect(stdout).toContain('Suggestion: groom pending changes into an active sprint-plan.');
+  }, 30_000);
+
+  it('falls back to planned sprints only when no active sprint exists', async () => {
+    const active = await boardJson(await setupPlannedFallbackFixture('active'));
+    expect(active.next).toBeNull();
+
+    const planned = await boardJson(await setupPlannedFallbackFixture('planned'));
+    expect(planned.next).toMatchObject({
+      change: 'planned-ready',
+      sprint: 'beta',
+      reason: 'first pending unblocked change in planned sprint',
+    });
+  }, 30_000);
+
+  it('leaves artifacts untouched while ranking', async () => {
+    const root = await setupPriorityFixture();
+    const before = await artifactSnapshot(root);
+    await spawnCli(['--json', 'board', '--cwd', root], root);
+    expect(await artifactSnapshot(root)).toEqual(before);
   }, 30_000);
 
   it('--json reports the rung per priced change', async () => {
@@ -1463,5 +1708,10 @@ describe('CLI board --fresh', () => {
 
     const err = await expectCliFailure(['--json', 'board', '--fresh', '--cwd', root], root);
     expect(`${err.stdout}${err.stderr}`).toContain('WORKSPACE_CONTAINMENT');
+  });
+
+  it('matches the indexed board exactly on a priority board', async () => {
+    const root = await setupPriorityFixture();
+    expect(await boardJson(root)).toEqual(await boardJson(root, ['--fresh']));
   });
 });

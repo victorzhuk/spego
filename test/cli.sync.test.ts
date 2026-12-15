@@ -209,4 +209,24 @@ describe('CLI sync command', () => {
 
     expect(await fs.readFile(epic.path, 'utf8')).toBe(before);
   }, 30_000);
+
+  it('leaves priority to grooming: a sync-created epic has none and an existing epic keeps its own', async () => {
+    const groomed = await setupReconcilable();
+    const synced = await spawnCli(['--json', 'sync', '--cwd', groomed], groomed);
+    expect(JSON.parse(synced.stdout).applied).toHaveLength(2);
+    await withEngine(groomed, async (engine) => {
+      const epic = await engine.readByTypeSlug('epic', 'add-foo');
+      expect(epic.frontmatter.meta).toEqual({});
+    });
+
+    const kept = await setupOpenSpecWorkspace();
+    await createChangeEpic(kept, 'add-auth', { tasks: '- [ ] Verify login\n', meta: { priority: 'p0' } });
+    await createArtifact(kept, 'sprint-plan', 'Release', { status: 'active', changes: ['add-auth'] });
+    const sync = await spawnCli(['--json', 'sync', '--cwd', kept], kept);
+    expect(JSON.parse(sync.stdout).actions).toEqual([]);
+    await withEngine(kept, async (engine) => {
+      const epic = await engine.readByTypeSlug('epic', 'add-auth');
+      expect(epic.frontmatter.meta.priority).toBe('p0');
+    });
+  }, 30_000);
 });

@@ -33,6 +33,13 @@ export type ArtifactType = string;
 export const SIZE_TIERS = ['xs', 's', 'm', 'l', 'xl'] as const;
 export type SizeTier = (typeof SIZE_TIERS)[number];
 
+/**
+ * Fixed urgency scale for the epic `priority`. Fixed in code so every project
+ * agrees on what `p0` means. Adding a level is a schema change.
+ */
+export const PRIORITIES = ['p0', 'p1', 'p2', 'p3'] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
 /** ISO-8601 datetime string. */
 export const isoDateTime = z
  .string()
