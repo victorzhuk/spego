@@ -679,7 +679,7 @@ local function startLoad(st: State)
 	local pane = st.pane
 	local root = st.root
 	local argv = { "spego", "--json", "board", "--fresh" }
-	if st.showArchived then
+	if st.showArchived or st.selectedSection == "ungrouped" then
 		table.insert(argv, "--archived")
 	end
 	table.insert(argv, "--cwd")
@@ -1080,7 +1080,11 @@ local function renderDetails(st: State): any?
 
 	table.insert(
 		children,
-		keyed(tern.ui.el("button", { text = "Close details (Escape)", id = "close-details" }), "close-details")
+		keyed(tern.ui.el("button", {
+			text = "Close details (Escape)",
+			id = "close-details",
+			actions = { click = "close-details" },
+		}), "close-details")
 	)
 	return keyed(tern.ui.section(sectionHead("Change details"), children), "details")
 end
@@ -1113,7 +1117,6 @@ local function renderBoard(st: State): any
 		local visible: { any } = {}
 		local hidden = 0
 		local hiddenArchived = 0
-		local anyChange = false
 
 		table.insert(controls, toolbarButton(
 			"toggle-archived",
@@ -1134,7 +1137,6 @@ local function renderBoard(st: State): any
 				if #(sprint.changes or {}) > 0 then
 					hidden += 1
 				end
-				anyChange = anyChange or #(sprint.changes or {}) > 0
 			else
 				for _, ch in sprint.changes or {} do
 					table.insert(visible, ch)
@@ -1195,7 +1197,6 @@ local function renderBoard(st: State): any
 			card.p = p
 			table.insert(children, card)
 		end
-		anyChange = anyChange or ungroupedCount > 0
 
 		local hasSignal = false
 		local sawObserved = false
@@ -1242,7 +1243,7 @@ local function renderBoard(st: State): any
 			table.insert(children, keyed(tern.ui.card(sectionHead("Warnings"), { warnTable }), "warnings"))
 		end
 
-		if not anyChange and #(board.warnings or {}) == 0 then
+		if #visible == 0 and hidden == 0 and hiddenArchived == 0 and #(board.warnings or {}) == 0 then
 			table.insert(
 				children,
 				keyed(tern.ui.text({ tern.ui.span("no changes on the board", "muted") }), "empty")
@@ -1259,10 +1260,11 @@ local function renderBoard(st: State): any
 			)
 		end
 		if hiddenArchived > 0 then
+			local noun = hiddenArchived == 1 and "change" or "changes"
 			table.insert(
 				children,
 				keyed(
-					tern.ui.text({ tern.ui.span(hiddenArchived .. " archived ungrouped change(s) hidden", "muted") }),
+					tern.ui.text({ tern.ui.span(hiddenArchived .. " archived ungrouped " .. noun .. " hidden (a to show).", "muted") }),
 					"hidden-archived"
 				)
 			)

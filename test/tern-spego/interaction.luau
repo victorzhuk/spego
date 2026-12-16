@@ -101,6 +101,37 @@ local function menuEntries(view: any): { any }
 	return node.p.actions.menu
 end
 
+do
+	local st = loadBoard(validBoard({ sprintA() }, {}))
+	T.assert(T.find(T.view(st), "empty") == nil, "a populated sprint is not an empty board")
+	local empty = loadBoard(validBoard({}, {}))
+	T.assert(T.find(T.view(empty), "empty") ~= nil, "an empty board needs an explanation")
+end
+
+do
+	local saved = savedDefaults()
+	saved.showArchived = true
+	local row = ungroupedC2(true)
+	row.status = "completed"
+	T.json("archive", validBoard({}, { row }))
+	local st = T.init("/repo", saved)
+	T.complete(T.pending(), ok("archive"))
+	T.key(st, "d")
+	T.key(st, "a")
+	local requests = T.requests()
+	T.assert(table.find(requests[#requests].argv, "--archived") ~= nil, "keep the selected archive in the snapshot")
+	T.complete(T.pending(), ok("archive"))
+	local view = T.view(st)
+	T.assert(T.find(view, "ungrouped") == nil, "the archived row stays hidden")
+	T.assert(string.find(T.text(view), "1 archived ungrouped change hidden (a to show).", 1, true) ~= nil, "archive toggle hint")
+	T.assert(T.find(view, "empty") == nil, "hidden changes do not mean an empty workspace")
+	T.assert(string.find(T.text(view), "Change Two", 1, true) ~= nil, "details survive hiding archived rows")
+	local close = T.find(view, "close-details")
+	T.assert(close and close.props.actions and close.props.actions.click == "close-details", "close button must emit an action")
+	T.event(st, { ev = "action", act = close.props.actions.click })
+	T.assert(T.find(T.view(st), "close-details") == nil, "click closes details")
+end
+
 -- scenario 1: positive control, title, toolbar, exact menu
 do
 	T.json("tasks-1", taskList("Task One"))
