@@ -2,18 +2,24 @@
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-16
+
 ### Added
-- Epic `priority` (`p0` to `p3`) ranks the board: each sprint and the ungrouped list stack ready rows first, then rows waiting on a same-scope dependency, then blocked or paused rows, then finished rows, by effective priority. The CLI board and the Tern plugin show a `pri` column, and groom judges the level. This breaks compatibility for existing board consumers that rely on the previous row order or column positions.
+- Epic `priority` (`p0` to `p3`) ranks the board: each sprint and the ungrouped list stack ready rows first, then rows waiting on a same-scope dependency, then blocked or paused rows, then finished rows, by effective priority. The CLI and Tern boards show a `pri` column. Groom judges the level.
+
+### Changed
+- **Breaking:** Board row order and column positions have changed. Read JSON fields by name instead of relying on row order or parsing table columns.
+- The board suggests ready work only. `next` is `null` when no eligible sprint has a ready change.
 
 ### Fixed
 - Concurrent artifact writes and index rebuilds now reject competing writers before they can overwrite a revision.
 - Index rebuild reports every file sharing a duplicate artifact ID and leaves those files untouched.
-- Closed sprint history can share a change with an active sprint. Reopening still checks membership.
+- Closed sprint history can share a change with an active sprint. Reopening still checks membership, and closed history does not affect dependency scheduling.
 - Sync keeps active changes open when an older archive shares their slug.
 - The board identifies every member of a dependency cycle. Finished dependencies stop downstream blockers.
-- `board --graph` resolves hidden archives and ignores retired epic dependencies. `board --gaps` shows full repair notes and missing sprint requirements.
-- Tern keeps selected details when hiding archived rows, wires the close button, and shows the empty state only on empty boards.
-- CLI validation reports errors once and rejects blank hours and invalid `--demo` values. `commands` and `workflows` accept `--cwd`.
+- Retired epics no longer contribute planning gaps or missing requirements. `board --graph` resolves hidden archives and ignores retired epic dependencies. `board --gaps` shows full repair notes and missing sprint requirements.
+- Tern keeps selected details when hiding archived rows, closes them from the close button, and distinguishes archive-only workspaces from empty boards.
+- CLI validation reports errors once and rejects blank hours and invalid `--demo` values. `commands` and `workflows` accept `--cwd`. Running `spego --json` with no command prints help and exits successfully.
 
 ## [0.36.0] - 2026-11-18
 
