@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import { SpegoError } from '../errors.js';
 
 // `node:sqlite` is a Node built-in, but bundlers (Vite/Rollup) trip over the
 // `node:` prefix because their built-in lists lag behind Node releases.
@@ -24,11 +25,29 @@ export function closeIndexDb(db: Db): void {
   db.close();
 }
 
-/** Run `fn` inside a SQLite transaction. Rolls back on throw. */
-export function transaction<T>(db: Db, fn: () => T): T {
-  db.exec('BEGIN');
+const activeWrites = new WeakSet<Db>();
+const SQLITE_BUSY = 5;
+
+function workspaceBusy(): SpegoError {
+  return new SpegoError('WRITE_FAILED', 'Another operation is writing to this workspace. Retry shortly.', {
+    reason: 'workspace-busy',
+  });
+}
+
+export async function writeTransaction<T>(db: Db, fn: () => Promise<T>): Promise<T> {
+  if (activeWrites.has(db)) throw workspaceBusy();
+  // Hold the writer lock across the canonical read, file writes, and index updates.
   try {
-    const result = fn();
+    db.exec('BEGIN IMMEDIATE');
+  } catch (err) {
+    if (err instanceof Error && 'errcode' in err && typeof err.errcode === 'number' && (err.errcode & 0xff) === SQLITE_BUSY) {
+      throw workspaceBusy();
+    }
+    throw err;
+  }
+  activeWrites.add(db);
+  try {
+    const result = await fn();
     db.exec('COMMIT');
     return result;
   } catch (err) {
@@ -38,6 +57,8 @@ export function transaction<T>(db: Db, fn: () => T): T {
       // ignore secondary rollback failures
     }
     throw err;
+  } finally {
+    activeWrites.delete(db);
   }
 }
 
@@ -95,8 +116,10 @@ export function ensureIndexSchema(db: Db): void {
       ON revisions (artifact_id);
   `);
 
-  db.prepare(
-    `INSERT INTO index_meta (key, value) VALUES ('schema_version', '1')
-     ON CONFLICT(key) DO NOTHING`,
-  ).run();
+  if (!db.prepare(`SELECT 1 FROM index_meta WHERE key = 'schema_version'`).get()) {
+    db.prepare(
+      `INSERT INTO index_meta (key, value) VALUES ('schema_version', '1')
+       ON CONFLICT(key) DO NOTHING`,
+    ).run();
+  }
 }

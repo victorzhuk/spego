@@ -6,6 +6,7 @@ import { parseArtifactFile, renderArtifactFile } from '../src/artifacts/storage.
 import type { ArtifactFrontmatter } from '../src/artifacts/types.js';
 import { initWorkspace } from '../src/workspace/init.js';
 import { SpegoError } from '../src/errors.js';
+import { openIndexDb } from '../src/index/db.js';
 import { makeTempProject } from './helpers.js';
 
 describe('artifact CRUD', () => {
@@ -100,6 +101,59 @@ describe('artifact CRUD', () => {
     await expect(
       engine.update(created.frontmatter.id, { body: 'z', expectedRevision: 1 }),
     ).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+  });
+
+  it('rejects overlapping updates on the same connection', async () => {
+    const created = await engine.create({ type: 'prd', title: 'PRD', body: 'first' });
+    const id = created.frontmatter.id;
+    const results = await Promise.allSettled([
+      engine.update(id, { body: 'accepted', expectedRevision: 1 }),
+      engine.update(id, { body: 'competing', expectedRevision: 1 }),
+    ]);
+
+    expect(results).toMatchObject([
+      { status: 'fulfilled', value: { frontmatter: { revision: 2 } } },
+      { status: 'rejected', reason: { code: 'WRITE_FAILED', details: { reason: 'workspace-busy' } } },
+    ]);
+    expect(await engine.readById(id)).toMatchObject({ body: 'accepted' });
+    expect(await engine.readRevision(id, 1)).toMatchObject({ body: 'first' });
+    expect(engine.listRevisions(id).map((item) => item.revision)).toEqual([1, 2]);
+  });
+
+  it('rejects mutations during another connection’s write and allows retry after release', async () => {
+    const created = await engine.create({ type: 'prd', title: 'PRD', body: 'first' });
+    const id = created.frontmatter.id;
+    const competing = openIndexDb(engine.paths.indexDbPath);
+    try {
+      competing.exec('BEGIN IMMEDIATE');
+      const operations = [
+        () => engine.create({ type: 'prd', title: 'Competing', body: 'never written' }),
+        () => engine.update(id, { body: 'competing', expectedRevision: 1 }),
+        () => engine.softDelete(id),
+        () => engine.rebuildIndex(),
+      ];
+      for (const operation of operations) {
+        await expect(operation()).rejects.toMatchObject({
+          code: 'WRITE_FAILED',
+          details: { reason: 'workspace-busy' },
+        });
+      }
+
+      const reader = await ArtifactEngine.open({ projectRoot: root });
+      try {
+        expect(await reader.readById(id)).toMatchObject({ body: 'first', frontmatter: { revision: 1 } });
+        expect(reader.list().map((item) => item.id)).toEqual([id]);
+      } finally {
+        reader.close();
+      }
+      await expect(fs.readdir(path.dirname(created.path))).resolves.toEqual(['prd.md']);
+      expect(engine.listRevisions(id).map((item) => item.revision)).toEqual([1]);
+    } finally {
+      competing.close();
+    }
+
+    const updated = await engine.update(id, { body: 'retry', expectedRevision: 1 });
+    expect(updated).toMatchObject({ body: 'retry', frontmatter: { revision: 2 } });
   });
 
   it('soft-deletes and excludes from default listing', async () => {

@@ -93,6 +93,43 @@ describe('revisions and index rebuild', () => {
     expect(report.invalidFiles[0]?.path).toBe(badPath);
   });
 
+  it('reports every canonical file with a duplicate ID and preserves unrelated rows', async () => {
+    const original = await engine.create({ type: 'prd', title: 'Original', body: 'original' });
+    const copy = path.join(path.dirname(original.path), 'copy.md');
+    await fs.writeFile(copy, engine.renderMarkdown({
+      ...original,
+      frontmatter: { ...original.frontmatter, slug: 'copy' },
+    }));
+    const unrelated = await engine.create({ type: 'risk', title: 'Unrelated', body: 'risk' });
+
+    const report = await engine.rebuildIndex();
+    expect(report).toMatchObject({ scannedFiles: 3, indexedArtifacts: 1 });
+    expect(report.invalidFiles).toEqual([
+      { path: copy, error: expect.stringContaining(original.frontmatter.id) },
+      { path: original.path, error: expect.stringContaining(original.frontmatter.id) },
+    ]);
+    expect(engine.list().map((item) => item.id)).toEqual([unrelated.frontmatter.id]);
+    expect(engine.listRevisions(original.frontmatter.id)).toEqual([]);
+    await expect(fs.readFile(copy, 'utf8')).resolves.toContain('original');
+    await expect(fs.readFile(original.path, 'utf8')).resolves.toContain('original');
+  });
+
+  it('keeps the previous index if the rebuild cannot scan the artifact directory', async () => {
+    const original = await engine.create({ type: 'prd', title: 'Original', body: 'original' });
+    const artifactsRoot = engine.paths.artifactsRoot;
+    const savedRoot = `${artifactsRoot}.saved`;
+    await fs.rename(artifactsRoot, savedRoot);
+    try {
+      await fs.writeFile(artifactsRoot, 'not a directory');
+      await expect(engine.rebuildIndex()).rejects.toMatchObject({ code: 'ENOTDIR' });
+      expect(engine.list().map((item) => item.id)).toEqual([original.frontmatter.id]);
+    } finally {
+      await fs.unlink(artifactsRoot);
+      await fs.rename(savedRoot, artifactsRoot);
+    }
+    await expect(engine.rebuildIndex()).resolves.toMatchObject({ indexedArtifacts: 1 });
+  });
+
   it('stores snapshot path in revision rows, not canonical path', async () => {
     const created = await engine.create({ type: 'prd', title: 'PRD', body: 'v1' });
     await engine.update(created.frontmatter.id, { body: 'v2' });

@@ -9,7 +9,7 @@ import {
  rejectIfSymlink,
  type WorkspacePaths,
 } from '../workspace/paths.js';
-import { closeIndexDb, ensureIndexSchema, openIndexDb, type Db } from '../index/db.js';
+import { closeIndexDb, ensureIndexSchema, openIndexDb, writeTransaction, type Db } from '../index/db.js';
 import {
  getArtifactById,
  getArtifactByTypeSlug,
@@ -100,7 +100,12 @@ export class ArtifactEngine {
   }
 
   const db = openIndexDb(paths.indexDbPath);
-  ensureIndexSchema(db);
+  try {
+   ensureIndexSchema(db);
+  } catch (err) {
+   closeIndexDb(db);
+   throw err;
+  }
   return new ArtifactEngine(paths, config, db, resolvedRoot);
  }
 
@@ -114,6 +119,7 @@ export class ArtifactEngine {
  }
 
  private assertSprintChangesAvailable(meta: Record<string, unknown>, selfId?: string): void {
+  if (meta.status === 'closed') return;
   const changes = sprintChanges(meta);
   if (!changes || changes.length === 0) return;
   const claimed = new Set(changes);
@@ -148,28 +154,30 @@ export class ArtifactEngine {
   const data = parseCreateInput(input);
   assertSupportedType(data.type, this.config);
   const validatedMeta = validateArtifactMeta(data.type, data.meta ?? {});
-  const now = new Date().toISOString();
-  const slug = await this.resolveCreateSlug(data);
-  const fm = artifactFrontmatterSchema.parse({
-   id: randomUUID(),
-   type: data.type,
-   slug,
-   title: data.title,
-   revision: 1,
-   createdAt: now,
-   updatedAt: now,
-   deletedAt: null,
-   meta: validatedMeta,
+  return writeTransaction(this.db, async () => {
+   const now = new Date().toISOString();
+   const slug = await this.resolveCreateSlug(data);
+   const fm = artifactFrontmatterSchema.parse({
+    id: randomUUID(),
+    type: data.type,
+    slug,
+    title: data.title,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    meta: validatedMeta,
+   });
+   const filePath = artifactFilePath(this.paths, fm.type, fm.slug);
+   if (fm.type === 'sprint-plan') this.assertSprintChangesAvailable(fm.meta);
+
+   // File-first: write canonical + snapshot, then mirror to index.
+   await atomicWriteFile(filePath, renderArtifactFile(fm, data.body), this.resolvedRoot);
+   const snapPath = await writeRevisionSnapshot(this.paths, fm, data.body, this.resolvedRoot);
+   upsertArtifact(this.db, fm, filePath, snapPath);
+
+   return { frontmatter: fm, body: data.body, path: filePath };
   });
-  const filePath = artifactFilePath(this.paths, fm.type, fm.slug);
-  if (fm.type === 'sprint-plan') this.assertSprintChangesAvailable(fm.meta);
-
-  // File-first: write canonical + snapshot, then mirror to index.
-  await atomicWriteFile(filePath, renderArtifactFile(fm, data.body), this.resolvedRoot);
-  const snapPath = await writeRevisionSnapshot(this.paths, fm, data.body, this.resolvedRoot);
-  upsertArtifact(this.db, fm, filePath, snapPath);
-
-  return { frontmatter: fm, body: data.body, path: filePath };
  }
 
  private async resolveCreateSlug(data: CreateArtifactInput): Promise<string> {
@@ -244,46 +252,48 @@ export class ArtifactEngine {
 
  async update(id: string, input: unknown, opts: { includeDeleted?: boolean } = {}): Promise<ArtifactRecord> {
   const data = parseUpdateInput(input);
-  const indexed = getArtifactById(this.db, id);
-  if (!indexed || (indexed.deletedAt && !opts.includeDeleted)) {
-   throw new SpegoError('ARTIFACT_NOT_FOUND', `Artifact not found: ${id}`, { id });
-  }
+  return writeTransaction(this.db, async () => {
+   const indexed = getArtifactById(this.db, id);
+   if (!indexed || (indexed.deletedAt && !opts.includeDeleted)) {
+    throw new SpegoError('ARTIFACT_NOT_FOUND', `Artifact not found: ${id}`, { id });
+   }
 
-  const current = await readArtifactFile(indexed.path);
+   const current = await readArtifactFile(indexed.path);
 
-  if (
-   data.expectedRevision !== undefined &&
-   data.expectedRevision !== current.frontmatter.revision
-  ) {
-   throw new SpegoError(
-    'REVISION_CONFLICT',
-    `Stale revision for ${id}: expected ${data.expectedRevision}, current ${current.frontmatter.revision}`,
-    {
-     id,
-     expectedRevision: data.expectedRevision,
-     currentRevision: current.frontmatter.revision,
-    },
-   );
-  }
+   if (
+    data.expectedRevision !== undefined &&
+    data.expectedRevision !== current.frontmatter.revision
+   ) {
+    throw new SpegoError(
+     'REVISION_CONFLICT',
+     `Stale revision for ${id}: expected ${data.expectedRevision}, current ${current.frontmatter.revision}`,
+     {
+      id,
+      expectedRevision: data.expectedRevision,
+      currentRevision: current.frontmatter.revision,
+     },
+    );
+   }
 
-  if (data.meta !== undefined) {
-   data.meta = validateArtifactMeta(indexed.type, data.meta);
-  }
-  const nextBody = data.body ?? current.body;
-  const fm = artifactFrontmatterSchema.parse({
-   ...current.frontmatter,
-   title: data.title ?? current.frontmatter.title,
-   meta: data.meta ?? current.frontmatter.meta ?? {},
-   revision: current.frontmatter.revision + 1,
-   updatedAt: new Date().toISOString(),
+   if (data.meta !== undefined) {
+    data.meta = validateArtifactMeta(indexed.type, data.meta);
+   }
+   const nextBody = data.body ?? current.body;
+   const fm = artifactFrontmatterSchema.parse({
+    ...current.frontmatter,
+    title: data.title ?? current.frontmatter.title,
+    meta: data.meta ?? current.frontmatter.meta ?? {},
+    revision: current.frontmatter.revision + 1,
+    updatedAt: new Date().toISOString(),
+   });
+   if (fm.type === 'sprint-plan') this.assertSprintChangesAvailable(fm.meta, indexed.id);
+
+   await atomicWriteFile(indexed.path, renderArtifactFile(fm, nextBody), this.resolvedRoot);
+   const snapPath = await writeRevisionSnapshot(this.paths, fm, nextBody, this.resolvedRoot);
+   upsertArtifact(this.db, fm, indexed.path, snapPath);
+
+   return { frontmatter: fm, body: nextBody, path: indexed.path };
   });
-  if (fm.type === 'sprint-plan') this.assertSprintChangesAvailable(fm.meta, indexed.id);
-
-  await atomicWriteFile(indexed.path, renderArtifactFile(fm, nextBody), this.resolvedRoot);
-  const snapPath = await writeRevisionSnapshot(this.paths, fm, nextBody, this.resolvedRoot);
-  upsertArtifact(this.db, fm, indexed.path, snapPath);
-
-  return { frontmatter: fm, body: nextBody, path: indexed.path };
  }
 
  // ---------------------------------------------------------------- delete
@@ -294,26 +304,28 @@ export class ArtifactEngine {
   * pass `includeDeleted` to see it again.
   */
  async softDelete(id: string): Promise<ArtifactRecord> {
-  const indexed = getArtifactById(this.db, id);
-  if (!indexed) {
-   throw new SpegoError('ARTIFACT_NOT_FOUND', `Artifact not found: ${id}`, { id });
-  }
-  if (indexed.deletedAt) {
-   // Idempotent: return the latest snapshot.
-   const file = await readArtifactFile(indexed.path);
-   return { ...file, path: indexed.path };
-  }
-  const current = await readArtifactFile(indexed.path);
-  const fm = artifactFrontmatterSchema.parse({
-   ...current.frontmatter,
-   revision: current.frontmatter.revision + 1,
-   updatedAt: new Date().toISOString(),
-   deletedAt: new Date().toISOString(),
+  return writeTransaction(this.db, async () => {
+   const indexed = getArtifactById(this.db, id);
+   if (!indexed) {
+    throw new SpegoError('ARTIFACT_NOT_FOUND', `Artifact not found: ${id}`, { id });
+   }
+   if (indexed.deletedAt) {
+    // Idempotent: return the latest snapshot.
+    const file = await readArtifactFile(indexed.path);
+    return { ...file, path: indexed.path };
+   }
+   const current = await readArtifactFile(indexed.path);
+   const fm = artifactFrontmatterSchema.parse({
+    ...current.frontmatter,
+    revision: current.frontmatter.revision + 1,
+    updatedAt: new Date().toISOString(),
+    deletedAt: new Date().toISOString(),
+   });
+   await atomicWriteFile(indexed.path, renderArtifactFile(fm, current.body), this.resolvedRoot);
+   const snapPath = await writeRevisionSnapshot(this.paths, fm, current.body, this.resolvedRoot);
+   upsertArtifact(this.db, fm, indexed.path, snapPath);
+   return { frontmatter: fm, body: current.body, path: indexed.path };
   });
-  await atomicWriteFile(indexed.path, renderArtifactFile(fm, current.body), this.resolvedRoot);
-  const snapPath = await writeRevisionSnapshot(this.paths, fm, current.body, this.resolvedRoot);
-  upsertArtifact(this.db, fm, indexed.path, snapPath);
-  return { frontmatter: fm, body: current.body, path: indexed.path };
  }
 
  // ------------------------------------------------------------- revisions
@@ -339,7 +351,7 @@ export class ArtifactEngine {
 
  async rebuildIndex(): Promise<RebuildReport> {
   const known = knownArtifactTypes(this.config);
-  return rebuildIndex(this.db, this.paths, known);
+  return writeTransaction(this.db, () => rebuildIndex(this.db, this.paths, known));
  }
 
  async readForIndexed(indexed: IndexedArtifact): Promise<ArtifactRecord> {

@@ -4,7 +4,7 @@ import { artifactFilePath, type WorkspacePaths } from '../workspace/paths.js';
 import { parseArtifactFile } from '../artifacts/storage.js';
 import type { ArtifactFrontmatter } from '../artifacts/types.js';
 import type { Db } from './db.js';
-import { ensureIndexSchema, transaction } from './db.js';
+import { ensureIndexSchema } from './db.js';
 import { SpegoError } from '../errors.js';
 
 function formatIndexError(err: unknown): string {
@@ -39,60 +39,58 @@ function rowToArtifact(row: Record<string, unknown>): IndexedArtifact {
  };
 }
 
-/** Upsert the artifact mirror row + revision row in a single transaction. */
+/** Upsert the artifact and revision rows inside the caller’s write transaction. */
 export function upsertArtifact(
  db: Db,
  fm: ArtifactFrontmatter,
  filePath: string,
  revisionPath?: string,
 ): void {
- transaction(db, () => {
-  db.prepare(
-   `INSERT INTO artifacts
-         (id, type, slug, title, revision, path, created_at, updated_at, deleted_at, meta_json)
-       VALUES
-         (@id, @type, @slug, @title, @revision, @path, @created_at, @updated_at, @deleted_at, @meta_json)
-       ON CONFLICT(id) DO UPDATE SET
-         type       = excluded.type,
-         slug       = excluded.slug,
-         title      = excluded.title,
-         revision   = excluded.revision,
-         path       = excluded.path,
-         updated_at = excluded.updated_at,
-         deleted_at = excluded.deleted_at,
-         meta_json  = excluded.meta_json`,
-  ).run({
-   id: fm.id,
-   type: fm.type,
-   slug: fm.slug,
-   title: fm.title,
-   revision: fm.revision,
-   path: filePath,
-   created_at: fm.createdAt,
-   updated_at: fm.updatedAt,
-   deleted_at: fm.deletedAt ?? null,
-   meta_json: JSON.stringify(fm.meta ?? {}),
-  });
+ db.prepare(
+  `INSERT INTO artifacts
+        (id, type, slug, title, revision, path, created_at, updated_at, deleted_at, meta_json)
+      VALUES
+        (@id, @type, @slug, @title, @revision, @path, @created_at, @updated_at, @deleted_at, @meta_json)
+      ON CONFLICT(id) DO UPDATE SET
+        type       = excluded.type,
+        slug       = excluded.slug,
+        title      = excluded.title,
+        revision   = excluded.revision,
+        path       = excluded.path,
+        updated_at = excluded.updated_at,
+        deleted_at = excluded.deleted_at,
+        meta_json  = excluded.meta_json`,
+ ).run({
+  id: fm.id,
+  type: fm.type,
+  slug: fm.slug,
+  title: fm.title,
+  revision: fm.revision,
+  path: filePath,
+  created_at: fm.createdAt,
+  updated_at: fm.updatedAt,
+  deleted_at: fm.deletedAt ?? null,
+  meta_json: JSON.stringify(fm.meta ?? {}),
+ });
 
-  db.prepare(
-   `INSERT INTO revisions
-         (artifact_id, revision, type, slug, title, path, created_at, meta_json)
-       VALUES
-         (@id, @revision, @type, @slug, @title, @path, @created_at, @meta_json)
-       ON CONFLICT(artifact_id, revision) DO UPDATE SET
-         title      = excluded.title,
-         path       = excluded.path,
-         meta_json  = excluded.meta_json`,
-  ).run({
-   id: fm.id,
-   revision: fm.revision,
-   type: fm.type,
-   slug: fm.slug,
-   title: fm.title,
-   path: revisionPath ?? filePath,
-   created_at: fm.updatedAt,
-   meta_json: JSON.stringify(fm.meta ?? {}),
-  });
+ db.prepare(
+  `INSERT INTO revisions
+        (artifact_id, revision, type, slug, title, path, created_at, meta_json)
+      VALUES
+        (@id, @revision, @type, @slug, @title, @path, @created_at, @meta_json)
+      ON CONFLICT(artifact_id, revision) DO UPDATE SET
+        title      = excluded.title,
+        path       = excluded.path,
+        meta_json  = excluded.meta_json`,
+ ).run({
+  id: fm.id,
+  revision: fm.revision,
+  type: fm.type,
+  slug: fm.slug,
+  title: fm.title,
+  path: revisionPath ?? filePath,
+  created_at: fm.updatedAt,
+  meta_json: JSON.stringify(fm.meta ?? {}),
  });
 }
 
@@ -174,6 +172,7 @@ export async function rebuildIndex(
   indexedArtifacts: 0,
   invalidFiles: [],
  };
+ const filesById = new Map<string, { path: string; frontmatter: ArtifactFrontmatter }[]>();
 
  // Reset tables; recreate schema for safety.
  db.exec(`DROP TABLE IF EXISTS revisions; DROP TABLE IF EXISTS artifacts;`);
@@ -189,7 +188,7 @@ export async function rebuildIndex(
   throw err;
  }
 
- for (const type of typeDirs) {
+ for (const type of typeDirs.sort()) {
   const typeDir = path.join(paths.artifactsRoot, type);
   let stat;
   try {
@@ -203,7 +202,7 @@ export async function rebuildIndex(
   }
   if (!stat.isDirectory()) continue;
 
-  const entries = await fs.readdir(typeDir);
+  const entries = (await fs.readdir(typeDir)).sort();
   for (const entry of entries) {
    if (!entry.endsWith('.md')) continue;
    const file = path.join(typeDir, entry);
@@ -253,18 +252,28 @@ export async function rebuildIndex(
       { path: file, dir: dirName, type: frontmatter.type },
      );
     }
-    // Use the canonical computed path so reads from any cwd resolve.
     const canonical = artifactFilePath(paths, frontmatter.type, frontmatter.slug);
-    upsertArtifact(db, frontmatter, canonical);
-
-    // Discover revision snapshots and reattach.
-    await reindexRevisions(db, paths, frontmatter, report);
-
-    report.indexedArtifacts += 1;
+    const files = filesById.get(frontmatter.id) ?? [];
+    files.push({ path: canonical, frontmatter });
+    filesById.set(frontmatter.id, files);
    } catch (err) {
     const message = formatIndexError(err);
     report.invalidFiles.push({ path: file, error: message });
    }
+  }
+ }
+
+ for (const [id, files] of filesById) {
+  if (files.length > 1) {
+   for (const file of files) {
+    report.invalidFiles.push({ path: file.path, error: `VALIDATION_FAILED: Duplicate artifact ID "${id}"` });
+   }
+   continue;
+  }
+  for (const file of files) {
+   upsertArtifact(db, file.frontmatter, file.path);
+   await reindexRevisions(db, paths, file.frontmatter, report);
+   report.indexedArtifacts += 1;
   }
  }
 
@@ -287,8 +296,10 @@ async function reindexRevisions(
  try {
   entries = await fs.readdir(revDir);
  } catch (err) {
-  if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-  throw err;
+  if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+   report.invalidFiles.push({ path: revDir, error: formatIndexError(err) });
+  }
+  return;
  }
  const prefix = `${fm.slug}.r`;
  for (const entry of entries) {

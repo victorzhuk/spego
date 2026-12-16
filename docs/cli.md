@@ -43,6 +43,14 @@ Agents calling spego MUST pass `--json`. Humans normally do not.
 
 `create` and `update` accept body content through `--body`, `--body-file <path>`, or stdin via `--body-file -`.
 
+## Concurrent writes and recovery
+
+Spego uses the SQLite writer lock for each artifact mutation and index rebuild. A competing write fails with `WRITE_FAILED` and `details.reason` set to `workspace-busy`. Read the current state before retrying. A command such as `sync` can finish earlier actions before a later one fails.
+
+Use `--expected-revision` with `update` or `record` to reject a stale edit. The lock covers Spego writers only. Direct Markdown edits bypass it, and rolling back SQLite cannot undo a file write.
+
+If several artifact files share an ID, `spego index rebuild` reports every conflicting path and omits that ID from the index. Resolve the duplicate in Markdown and rebuild again. Other valid artifacts remain searchable.
+
 ## Related
 
 - [Delivery board](delivery-board.md) — what `board`, `sync`, and `epics` derive

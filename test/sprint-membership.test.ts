@@ -143,6 +143,32 @@ describe('sprint-plan change membership', () => {
     expect(sprintB.frontmatter.meta).toMatchObject({ changes: ['add-auth'] });
   });
 
+  it('allows creating and editing a closed sprint while another sprint owns its changes', async () => {
+    await engine.create({
+      type: 'sprint-plan',
+      title: 'Sprint A',
+      body: 'A',
+      meta: { changes: ['add-auth'], status: 'active' },
+    });
+
+    const sprintB = await engine.create({
+      type: 'sprint-plan',
+      title: 'Sprint B',
+      body: 'B',
+      meta: { changes: ['add-auth'], status: 'closed' },
+    });
+    const id = sprintB.frontmatter.id;
+    await expect(engine.update(id, { title: 'Renamed' })).resolves.toMatchObject({
+      frontmatter: { title: 'Renamed', revision: 2, meta: { status: 'closed' } },
+    });
+    await expectCollision(
+      engine.update(id, { meta: { changes: ['add-auth'], status: 'active' } }),
+      'add-auth',
+      'sprint-a',
+    );
+    expect(await engine.readById(id)).toMatchObject({ frontmatter: { revision: 2, meta: { status: 'closed' } } });
+  });
+
   it('does not block self-updates', async () => {
     const sprintA = await engine.create({
       type: 'sprint-plan',
