@@ -132,6 +132,26 @@ do
 	T.assert(T.find(T.view(st), "close-details") == nil, "click closes details")
 end
 
+-- initial archive-only load: archived snapshot available while rows stay hidden
+do
+	local row = ungroupedC2(true)
+	row.status = "completed"
+	T.json("archive-only", validBoard({}, { row }))
+	local st = T.init("/repo", savedDefaults())
+	local requests = T.requests()
+	local argv = requests[#requests].argv
+	T.assert(table.find(argv, "--archived") ~= nil, "initial load requests archived data")
+	T.complete(T.pending(), ok("archive-only"))
+	local view = T.view(st)
+	T.assert(T.find(view, "ungrouped") == nil, "archived row stays hidden without the toggle")
+	T.assert(T.find(view, "empty") == nil, "hidden archived data is not an empty board")
+	T.assert(
+		string.find(T.text(view), "1 archived ungrouped change hidden (a to show).", 1, true) ~= nil,
+		"initial load reports the hidden archived count"
+	)
+	T.assert(string.find(T.text(view), "Change Two", 1, true) == nil, "archived row is not visible")
+end
+
 -- scenario 1: positive control, title, toolbar, exact menu
 do
 	T.json("tasks-1", taskList("Task One"))

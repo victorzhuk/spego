@@ -1,7 +1,7 @@
 # spego Tern plugin
 
 A native Tern block that renders Spego sprints, ungrouped changes, warnings,
-and `next` from `spego --json board --fresh`.
+and `next` from `spego --json board --fresh --archived`.
 
 ## Install
 

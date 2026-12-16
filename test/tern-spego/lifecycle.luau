@@ -188,13 +188,14 @@ end
 do
 	local st, boardIdx = freshInit()
 	local argv = T.requests()[boardIdx].argv
-	T.eq(#argv, 6, "board argv length")
+	T.eq(#argv, 7, "board argv length")
 	T.eq(argv[1], "spego", "board argv[1]")
 	T.eq(argv[2], "--json", "board argv[2]")
 	T.eq(argv[3], "board", "board argv[3]")
 	T.eq(argv[4], "--fresh", "board argv[4]")
-	T.eq(argv[5], "--cwd", "board argv cwd flag")
-	T.eq(argv[6], "/repo", "board argv cwd")
+	T.eq(argv[5], "--archived", "board argv[5]")
+	T.eq(argv[6], "--cwd", "board argv cwd flag")
+	T.eq(argv[7], "/repo", "board argv cwd")
 	finish(1, okResult(boardToken(validBoard())))
 	local txt = viewText(st)
 	T.assert(has(txt, "Sprint One"), "rendered text names the sprint")

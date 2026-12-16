@@ -73,7 +73,7 @@ JSON SHALL include only valid own `priority` values and omit the key when unset.
 
 #### Scenario: Blocked change
 - **WHEN** change X's epic declares a dep on change D
-- **AND** D's status is not `done` or `completed`, and D is not scheduled in the same or an earlier sprint than X
+- **AND** D's status is not `done` or `completed`, and D is not scheduled in a non-closed sprint at or before X's sprint
 - **THEN** X is reported blocked by D, using D's slug in JSON and D's `id` in human blocker lists
 
 #### Scenario: Empty mirror state
@@ -104,9 +104,9 @@ The system SHALL attach drift warnings to every mirror rendering, covering: `dan
 
 #### Scenario: Out-of-order dependency
 - **WHEN** a scheduled change X is blocked by dependency D
-- **AND** D is scheduled into a sprint later than X's sprint
+- **AND** D is scheduled into a non-closed sprint later than X's sprint
 - **THEN** the mirror reports `out-of-order-dep` with `details.change` set to X's slug and `details.dep` set to D's slug
-- **AND** a dependency scheduled in the same or an earlier sprint than X does not trigger this warning
+- **AND** a dependency scheduled in a non-closed sprint at or before X's sprint does not trigger this warning
 
 #### Scenario: Archived change in a closed sprint is not drift
 - **WHEN** a sprint's status is `closed`

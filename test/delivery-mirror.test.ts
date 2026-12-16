@@ -648,6 +648,61 @@ describe('done status', () => {
 });
 
 describe('out-of-order-dep warning', () => {
+  it('ignores closed history for a prerequisite duplicated in a later live sprint', () => {
+    const result = board({
+      changes: [change('prereq'), change('target')],
+      epics: [epic('prereq'), epic('target', { deps: ['prereq'] })],
+      sprints: [
+        sprint('old', ['prereq'], { status: 'closed', startDate: '2026-01-01' }),
+        sprint('active', ['target'], { status: 'active', startDate: '2026-01-02' }),
+        sprint('later', ['prereq'], { status: 'planned', startDate: '2026-01-03' }),
+      ],
+    });
+
+    expect(findChange(result, 'target')?.blockers).toEqual(['prereq']);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'out-of-order-dep', details: { change: 'target', dep: 'prereq' } }),
+      ]),
+    );
+    expect(result.next).toBeNull();
+    expect(result.sprints.find((sprintRow) => sprintRow.slug === 'old')?.changes.map((item) => item.slug)).toEqual([
+      'prereq',
+    ]);
+  });
+
+  it('treats an unsatisfied prerequisite present only in closed history as blocked', () => {
+    const result = board({
+      changes: [change('prereq', 'in-progress'), change('target')],
+      epics: [epic('prereq'), epic('target', { deps: ['prereq'] })],
+      sprints: [
+        sprint('old', ['prereq'], { status: 'closed', startDate: '2026-01-01' }),
+        sprint('active', ['target'], { status: 'active', startDate: '2026-01-02' }),
+      ],
+    });
+
+    expect(findChange(result, 'target')?.blockers).toEqual(['prereq']);
+    expect(result.sprints.find((sprintRow) => sprintRow.slug === 'old')?.changes.map((item) => item.slug)).toEqual([
+      'prereq',
+    ]);
+    expect(result.ungrouped.map((item) => item.slug)).toEqual([]);
+    expect(result.next).toBeNull();
+  });
+
+  it('does not block on a satisfied prerequisite in closed history', () => {
+    const result = board({
+      changes: [change('prereq', 'completed'), change('target')],
+      epics: [epic('prereq'), epic('target', { deps: ['prereq'] })],
+      sprints: [
+        sprint('old', ['prereq'], { status: 'closed', startDate: '2026-01-01' }),
+        sprint('active', ['target'], { status: 'active', startDate: '2026-01-02' }),
+      ],
+    });
+
+    expect(findChange(result, 'target')?.blockers).toEqual([]);
+    expect(result.next).toMatchObject({ change: 'target', sprint: 'active' });
+  });
+
   it('flags a dependency scheduled in a later sprint', () => {
     const result = board({
       changes: [change('early'), change('late')],

@@ -6,7 +6,7 @@ The board combines active and archived OpenSpec changes with `epic` and `sprint-
 
 A `sprint-plan` carries its own `requires` and `links`, resolved by the same rule: what the sprint as a whole needs — a design, a QA plan, a decision that spans its changes — rather than what any single change needs. The unresolved remainder is the sprint's `missing`.
 
-A pending dependency blocks a change unless it is scheduled in the same or an earlier sprint. A blocked or paused dependency, or a dependency in a cycle, blocks unfinished work downstream regardless of scheduling. A `done` or `completed` dependency stops that propagation.
+A pending dependency blocks a change unless it is scheduled in the same or an earlier non-closed sprint. Closed sprint membership is history, not a schedule. A blocked or paused dependency, or a dependency in a cycle, blocks unfinished work downstream regardless of scheduling. A `done` or `completed` dependency stops that propagation.
 
 Spego strips the date prefix from `openspec/changes/archive/<date>-<slug>/`. An active change with the same slug takes precedence. Otherwise, the archive resolves the dependency as `completed`, even when the board hides its row.
 
@@ -55,7 +55,7 @@ Epic `meta.priority` records urgency from highest to lowest: `p0`, `p1`, `p2`, `
 
 In Bands 0-2, a prerequisite precedes its dependent within the same band, excluding cycle members. A band boundary takes precedence over a dependency edge. Among rows that can be placed, the board prefers higher effective priority, then `in-progress`, then higher own priority. The final tie-breaker is stored sprint position, or alphabetical slug in `Ungrouped`. Unfinished cycle members go at the end of Band 2. That suffix and Band 3 use own priority, then the same final tie-breaker.
 
-An unfinished prerequisite in an earlier sprint does not, by itself, block a change or put it in Band 1. A blocked or paused prerequisite or a cycle can still cause a blocker.
+An unfinished prerequisite in an earlier non-closed sprint does not, by itself, block a change or put it in Band 1. A blocked or paused prerequisite or a cycle can still cause a blocker.
 
 ## Modes and filters
 

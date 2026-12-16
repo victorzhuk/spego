@@ -249,10 +249,13 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
   const scheduled = new Set<string>();
   const scheduleBySlug = new Map<string, number>();
   for (const sprint of sprints) {
+    const live = sprint.status !== 'closed';
     for (const slug of sprint.changes) {
       scheduled.add(slug);
-      const current = scheduleBySlug.get(slug);
-      if (current === undefined || sprint.order < current) scheduleBySlug.set(slug, sprint.order);
+      if (live) {
+        const current = scheduleBySlug.get(slug);
+        if (current === undefined || sprint.order < current) scheduleBySlug.set(slug, sprint.order);
+      }
       if (!changeStates.has(slug)) {
         const discovered = inputChangeBySlug.get(slug);
         changeStates.set(slug, {

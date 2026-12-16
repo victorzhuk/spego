@@ -678,10 +678,7 @@ local function startLoad(st: State)
 	local gen = st.boardGen
 	local pane = st.pane
 	local root = st.root
-	local argv = { "spego", "--json", "board", "--fresh" }
-	if st.showArchived or st.selectedSection == "ungrouped" then
-		table.insert(argv, "--archived")
-	end
+	local argv = { "spego", "--json", "board", "--fresh", "--archived" }
 	table.insert(argv, "--cwd")
 	table.insert(argv, root)
 	local ok = pcall(tern.process.run, argv, { cwd = root, timeout_ms = 10000 }, function(result)
