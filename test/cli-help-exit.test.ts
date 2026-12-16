@@ -47,14 +47,41 @@ describe('CLI Help and Version exits', () => {
     expect(stderr).toBe('');
   });
 
+  it('exits with 0 and prints version to stdout with no stderr noise in json mode', async () => {
+    const { stdout, stderr } = await cli(['--json', '--version']);
+    expect(stdout.trim()).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(stderr).toBe('');
+  });
+
+  it('exits with 0 and prints help to stdout with no stderr noise when --json is the only argument', async () => {
+    const { stdout, stderr } = await cli(['--json']);
+    expect(stdout).toContain('Agent-first product orchestration: artifact engine');
+    expect(stderr).toBe('');
+  });
+
+  it('exits with 0 and prints subcommand help to stdout with no stderr noise in json mode', async () => {
+    const { stdout, stderr } = await cli(['--json', 'create', '--help']);
+    expect(stdout).toContain('Create an artifact');
+    expect(stdout).toContain('epic');
+    expect(stderr).toBe('');
+  });
+
   it('exits with code 2 and prints validation error to stderr on real argument validation error', async () => {
     await expect(cli(['--nope'])).rejects.toMatchObject({ code: 2 });
     try {
       await cli(['--nope']);
     } catch (e) {
       const err = e as { stderr: string };
-      expect(err.stderr).toContain('[VALIDATION_FAILED]');
+      expect(err.stderr.startsWith('⚠️  [VALIDATION_FAILED]')).toBe(true);
+      expect(err.stderr.trim().split('\n')).toEqual([expect.stringContaining('[VALIDATION_FAILED]')]);
+      expect(err.stderr).toContain('--nope');
     }
+  });
+
+  it.each(['commands', 'workflows'])('%s accepts --cwd without requiring a workspace', async (command) => {
+    const { stdout, stderr } = await cli([command, '--cwd', PROJECT_ROOT, '--json']);
+    expect(JSON.parse(stdout).length).toBeGreaterThan(0);
+    expect(stderr).toBe('');
   });
 
   it('exits with code 2 and prints json validation error to stderr on real argument validation error in json mode', async () => {

@@ -17,7 +17,7 @@ spego init --json [options]
 
 - `--agents` (string, optional): Comma-separated list of agent toolchains
 - `--force` (boolean, optional): Overwrite config without deleting artifacts
-- `--demo` (boolean, optional): Seed demo artifacts
+- `--demo` (string, optional): Set the demo preference (true or false)
 
 ## Output
 

@@ -33,6 +33,14 @@ describe('CLI init', () => {
     await expect(fs.stat(path.join(root, '.spego'))).resolves.toBeTruthy();
   });
 
+  it('rejects an invalid --demo value before creating a workspace', async () => {
+    const { root, cleanup } = await makeTempProject();
+    cleanups.push(cleanup);
+    await expect(cli(['--json', 'init', '--demo', 'treu', '--cwd', root], root))
+      .rejects.toMatchObject({ code: 2, stderr: expect.stringContaining('--demo') });
+    await expect(fs.stat(path.join(root, '.spego'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('is idempotent on re-run', async () => {
     const { root, cleanup } = await makeTempProject();
     cleanups.push(cleanup);

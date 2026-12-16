@@ -28,7 +28,7 @@ export const COMMAND_REGISTRY: CommandMeta[] = [
     inputSchema: {
       agents: { name: 'agents', type: 'string', required: false, description: 'Comma-separated list of agent toolchains' },
       force: { name: 'force', type: 'boolean', required: false, description: 'Overwrite config without deleting artifacts' },
-      demo: { name: 'demo', type: 'boolean', required: false, description: 'Seed demo artifacts' },
+      demo: { name: 'demo', type: 'string', required: false, description: 'Set the demo preference (true or false)' },
     },
     outputModes: ['markdown', 'json'],
   },

@@ -39,6 +39,7 @@ export function registerMeta(program: Command): void {
  program
   .command('commands')
   .description('List available spego commands with metadata')
+  .option('--cwd <dir>', 'project root (listing is workspace-independent)')
   .action(async () => {
    await runCommand({ program }, async () => ({
     payload: COMMAND_REGISTRY,
@@ -49,6 +50,7 @@ export function registerMeta(program: Command): void {
  program
   .command('workflows')
   .description('List available workflow skills')
+  .option('--cwd <dir>', 'project root (listing is workspace-independent)')
   .action(async () => {
    await runCommand({ program }, async () => {
     const entries = WORKFLOW_REGISTRY.map((w) => ({

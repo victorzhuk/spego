@@ -36,7 +36,7 @@ export function registerRecord(program: Command): void {
     .action(async (change: string, opts: RecordOptions) => {
       await runEngineCommand({ program, cwd: opts.cwd }, async (engine) => {
         const hours = Number(opts.hours);
-        if (!Number.isFinite(hours) || hours < 0) {
+        if (!opts.hours.trim() || !Number.isFinite(hours) || hours < 0) {
           throw new SpegoError('VALIDATION_FAILED', `Invalid hours value: ${opts.hours}`, {
             hours: opts.hours,
           });

@@ -155,10 +155,10 @@ describe('CLI record command', () => {
     expect(meta.actuals).toBeUndefined();
   }, 30_000);
 
-  it('fails on negative or non-finite hours naming the value', async () => {
+  it('rejects blank, negative or non-finite hours without recording a run', async () => {
     const root = await setupOpenSpecWorkspace();
     await createChangeEpic(root, 'add-auth');
-    for (const hours of ['-1', 'NaN', 'Infinity']) {
+    for (const hours of ['', '  ', '-1', 'NaN', 'Infinity']) {
       const err = await expectCliFailure(
         ['--json', 'record', 'add-auth', '--flow', 'zapply', '--hours', hours, '--cwd', root],
         root,

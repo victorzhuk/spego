@@ -34,6 +34,7 @@ export function buildProgram(): Command {
     .version(pkg.version);
 
   program.configureOutput({
+    outputError: () => undefined,
     writeErr: (str: string) => {
       const json = program.opts().json as boolean;
       if (!json) {
@@ -88,7 +89,8 @@ if (isEntryPoint()) {
   exitQuietlyOnClosedStdout();
   const program = buildProgram();
   const args = process.argv;
-  if (args.length <= 2) {
+  const noCommand = args.length <= 2 || args.slice(2).every((arg) => arg === '--json');
+  if (noCommand) {
     program.parseAsync([...args, '--help']).catch((err) => {
       fail(err, program.opts().json as boolean);
     });

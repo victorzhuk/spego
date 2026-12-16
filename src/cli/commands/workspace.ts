@@ -2,7 +2,7 @@
  * Workspace lifecycle commands: `init` and `status`.
  */
 
-import type { Command } from 'commander';
+import { Option, type Command } from 'commander';
 import { ArtifactEngine } from '../../artifacts/engine.js';
 import { loadBoardState } from '../../delivery/load.js';
 import { initWorkspace, workspaceStatus } from '../../workspace/init.js';
@@ -60,7 +60,7 @@ export function registerWorkspace(program: Command): void {
     .command('init')
     .description('Initialize a .spego/ workspace in the current project')
     .option('--agents <list>', 'comma-separated list of agent toolchains', 'agents')
-    .option('--demo <bool>', 'seed demo artifacts (true|false)', 'false')
+    .addOption(new Option('--demo <bool>', 'set the demo preference').choices(['true', 'false']).default('false'))
     .option('--force', 'overwrite config (does not delete artifacts)', false)
     .option('--cwd <dir>', 'project root (defaults to current directory)')
     .action(async (opts) => {
