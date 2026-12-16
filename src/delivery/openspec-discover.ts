@@ -32,7 +32,11 @@ export async function discoverChanges(projectRoot: string): Promise<DiscoveredCh
   const changesDir = join(projectRoot, OPENSPEC_DIR, CHANGES_DIR);
   const flat = await discoverFlatChanges(changesDir, projectRoot);
   const archived = await discoverArchivedChanges(join(changesDir, ARCHIVE_DIR), projectRoot);
-  return [...flat, ...archived];
+  const byName = new Map(flat.map((change) => [change.name, change]));
+  for (const change of archived) {
+    if (!byName.has(change.name)) byName.set(change.name, change);
+  }
+  return [...byName.values()];
 }
 
 async function listDirEntries(dir: string): Promise<string[]> {
@@ -88,9 +92,25 @@ async function discoverFlatChanges(changesDir: string, projectRoot: string): Pro
   return discovered.filter((item): item is DiscoveredChange => item !== null);
 }
 
+/**
+ * Newest dated archive first, so a slug shared by several archives resolves to
+ * the most recent one. Dated entries outrank undated ones; entry names
+ * descending break remaining ties.
+ */
+function compareArchiveEntries(a: string, b: string): number {
+  const aDate = ARCHIVE_NAME_PREFIX.exec(a)?.[0];
+  const bDate = ARCHIVE_NAME_PREFIX.exec(b)?.[0];
+  if (aDate !== undefined && bDate !== undefined && aDate !== bDate) {
+    return aDate < bDate ? 1 : -1;
+  }
+  if (aDate !== undefined) return -1;
+  if (bDate !== undefined) return 1;
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
 /** Archived changes live under `archive/YYYY-MM-DD-<slug>/`; location implies `archived: true`. */
 async function discoverArchivedChanges(archiveDir: string, projectRoot: string): Promise<DiscoveredChange[]> {
-  const entries = await listDirEntries(archiveDir);
+  const entries = (await listDirEntries(archiveDir)).sort(compareArchiveEntries);
   const discovered = await Promise.all(
     entries.map(async (entry) => {
       const fullPath = join(archiveDir, entry);

@@ -494,6 +494,18 @@ describe('CLI board command', () => {
       env: { COLUMNS: '160' },
     });
     expect(stripAnsi(human)).toContain('1 mis');
+    expect(human).toContain('Detail: spego board --gaps');
+
+    const { stdout: focused } = await spawnCli(['board', '--gaps', '--cwd', root], root);
+    expect(focused).toMatch(/sprint-9\s+—\s+—\s+qa$/m);
+    expect(focused).not.toContain('No gaps, missing artifacts, or blockers.');
+
+    const { stdout: focusedJson } = await spawnCli(['--json', 'board', '--gaps', '--cwd', root], root);
+    expect((JSON.parse(focusedJson) as MirrorBoard).sprints[0]).toMatchObject({
+      slug: 'sprint-9',
+      changes: [],
+      missing: ['qa'],
+    });
   }, 30_000);
 
   it('groups changes by conflict track: same track shared, distinct tracks separate', async () => {
@@ -786,6 +798,54 @@ describe('CLI board command', () => {
     expect(gaps.stdout).toContain('Delivery gaps');
     expect(gaps.stdout).toContain('add-ui');
     expect(gaps.stdout).toContain('api-contract');
+  }, 30_000);
+
+  it('resolves hidden archived graph dependencies and leaves retired epic edges out', async () => {
+    const root = await setupOpenSpecWorkspace();
+    const archived = 'archived-api-with-a-long-description-that-stays-readable';
+    const active = 'active-ui-with-a-long-description-that-stays-readable';
+    const missing = 'missing-api-with-a-long-description-that-stays-readable';
+    const retired = await createChangeEpic(root, archived, {
+      tasks: '- [x] ship\n',
+      meta: { deps: ['obsolete-dependency'] },
+    });
+    await writeOpenSpecChange(root, archived, { archived: true });
+    await withEngine(root, (engine) => engine.softDelete(retired.frontmatter.id));
+    await createChangeEpic(root, active, {
+      tasks: '- [ ] ship\n',
+      meta: { deps: [archived, missing] },
+    });
+
+    const { stdout } = await spawnCli(['board', '--graph', '--cwd', root], root);
+    const edges = stdout.split('\n').filter((line) => /^c[0-9a-f]+\s/.test(line));
+    expect(edges).toHaveLength(2);
+    expect(edges).toEqual(expect.arrayContaining([
+      expect.stringMatching(new RegExp(`${active}\\s+${archived}\\s`)),
+      expect.stringMatching(new RegExp(`${active}\\s+${missing} \\(missing\\)`)),
+    ]));
+
+    const { stdout: withArchived } = await spawnCli(['board', '--graph', '--archived', '--cwd', root], root);
+    expect(withArchived).not.toContain('obsolete-dependency');
+    expect(withArchived).toMatch(new RegExp(`^c[0-9a-f]+\\s+${archived}\\s+—\\s+—\\s+archived$`, 'm'));
+  }, 30_000);
+
+  it('keeps full blockers, gap notes, and missing requirements in the gaps report', async () => {
+    const root = await setupOpenSpecWorkspace();
+    const slug = 'build-feature-with-a-long-description-that-stays-readable';
+    const blocker = 'dependency-with-a-long-description-that-stays-readable';
+    const note = 'Review the response contract with the integration team before signing off the schema.';
+    const requires = ['api', 'architecture', 'brainstorm', 'decision', 'design', 'prd', 'qa', 'risk', 'usecases'];
+    await createChangeEpic(root, slug, {
+      tasks: '- [ ] build\n',
+      meta: { deps: [blocker], requires, gaps: [{ flag: 'review', note }] },
+    });
+
+    const { stdout } = await spawnCli(['board', '--gaps', '--cwd', root], root);
+    const row = stdout.split('\n').find((line) => /^c[0-9a-f]+\s/.test(line));
+    expect(row).toContain(slug);
+    expect(row).toContain(blocker);
+    expect(row).toContain(note);
+    expect(row).toContain(requires.join(', '));
   }, 30_000);
 
   it('excludes archived changes from ungrouped by default, --archived restores them', async () => {

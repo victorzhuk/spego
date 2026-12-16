@@ -1,6 +1,6 @@
 # OpenSpec delivery adapter
 
-The default delivery adapter is OpenSpec. `spego epics` exposes active OpenSpec changes as delivery epics, and `spego tasks --change <name>` exposes checklist items from the change's `tasks.md`.
+The default delivery adapter is OpenSpec. `spego epics` exposes active OpenSpec changes as delivery epics, and `spego tasks <name>` exposes checklist items from the change's `tasks.md`.
 
 | Source | spego view |
 |--------|------------|
@@ -17,7 +17,7 @@ The adapter observes OpenSpec state. It does not create, continue, apply, verify
 
 ## Status derivation
 
-Archived changes under `openspec/changes/archive/` are excluded from the active set. Of the remainder:
+When an active change and a dated archive share a slug, the active change determines its status. The archive alone cannot close its sprint or retire its epic. Spego derives the status of each active change from its task list.
 
 - no `tasks.md`, an empty one, or one whose items are all unchecked → `backlog`
 - some items checked, some not → `in-progress`
@@ -31,7 +31,7 @@ Archived changes always resolve to `completed`. See [Delivery board](delivery-bo
 
 ```sh
 spego epics --json
-spego tasks --change <change-name> --json
+spego tasks <change-name> --json
 ```
 
 ## Related

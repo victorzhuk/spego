@@ -273,7 +273,8 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
   for (const [slug, state] of [...changeStates].sort((a, b) => a[0].localeCompare(b[0]))) {
     depsBySlug.set(slug, state.epic?.deletedAt ? [] : uniqueStrings(state.epic?.meta.deps));
   }
-  const cycleMembers = findCycleMembers([...knownSlugs].sort(), depsBySlug, knownSlugs);
+  const dependentsBySlug = indexDependents(depsBySlug);
+  const cycleMembers = findCycleMembers(sortedSlugs, depsBySlug, dependentsBySlug);
   const warnings: MirrorWarning[] = [...(input.warnings ?? [])];
 
   for (const source of sortedChanges) {
@@ -335,21 +336,21 @@ export function deriveMirror(input: MirrorInput): MirrorBoard {
       });
     }
   }
-  for (const slug of [...cycleMembers].sort()) {
+  const sortedCycleMembers = [...cycleMembers].sort();
+  for (const slug of sortedCycleMembers) {
     warnings.push({
       code: 'dep-cycle',
       message: `Change "${slug}" is part of a dependency cycle.`,
-      details: { change: slug, cycle: [...cycleMembers].sort() },
+      details: { change: slug, cycle: sortedCycleMembers },
     });
   }
 
-  const unavailable = unavailableChanges(changeStates, depsBySlug);
-  const cycleReach = new Map<string, boolean>();
+  const unavailable = unavailableChanges(changeStates, dependentsBySlug, cycleMembers);
   const blockersBySlug = new Map<string, string[]>();
   for (const slug of sortedSlugs) {
     blockersBySlug.set(
       slug,
-      blockersFor(slug, depsBySlug, knownSlugs, changeStates, scheduleBySlug, cycleMembers, cycleReach, unavailable),
+      blockersFor(slug, depsBySlug, changeStates, scheduleBySlug, cycleMembers, unavailable),
     );
   }
 
@@ -918,8 +919,7 @@ function sha1Hex(value: string): string {
  * Deterministic id per slug: `c` + sha1(slug) hex prefix. Stable across board
  * membership changes since it depends only on the slug itself, not position.
  * On a same-length collision, only the colliding slugs get one more hex char,
- * checked again; bounded by sha1's 40-hex-char length like findCycleMembers'
- * step cap bounds its walk.
+ * checked again; bounded by sha1's 40-hex-char length.
  */
 function assignChangeIds(slugs: string[]): Map<string, string> {
   const fullHashBySlug = new Map(slugs.map((slug) => [slug, sha1Hex(slug)]));
@@ -956,41 +956,45 @@ function assignChangeIds(slugs: string[]): Map<string, string> {
 function findCycleMembers(
   slugs: string[],
   depsBySlug: Map<string, string[]>,
-  knownSlugs: Set<string>,
+  dependentsBySlug: Map<string, string[]>,
 ): Set<string> {
-  const state = new Map<string, 'visiting' | 'done'>();
-  const stack: string[] = [];
-  const stackIndex = new Map<string, number>();
-  const members = new Set<string>();
-  let steps = 0;
-  const maxSteps = Math.max(100, slugs.length * slugs.length + slugs.length);
-
-  const visit = (slug: string): void => {
-    if (state.get(slug) === 'done') return;
-    if (steps > maxSteps) {
-      for (const item of stack) members.add(item);
-      return;
-    }
-    steps += 1;
-    state.set(slug, 'visiting');
-    stackIndex.set(slug, stack.length);
-    stack.push(slug);
-    for (const dep of [...(depsBySlug.get(slug) ?? [])].sort()) {
-      if (!knownSlugs.has(dep)) continue;
-      const depState = state.get(dep);
-      if (depState === 'visiting') {
-        const start = stackIndex.get(dep) ?? 0;
-        for (const item of stack.slice(start)) members.add(item);
-        continue;
+  // Kosaraju's two passes group mutually reachable changes without recursion.
+  const visited = new Set<string>();
+  const finishOrder: string[] = [];
+  for (const slug of slugs) {
+    if (visited.has(slug)) continue;
+    visited.add(slug);
+    const stack = [{ slug, deps: (depsBySlug.get(slug) ?? []).values() }];
+    while (stack.length > 0) {
+      const current = stack[stack.length - 1]!;
+      const dep = current.deps.next();
+      if (dep.done) {
+        finishOrder.push(current.slug);
+        stack.pop();
+      } else if (depsBySlug.has(dep.value) && !visited.has(dep.value)) {
+        visited.add(dep.value);
+        stack.push({ slug: dep.value, deps: depsBySlug.get(dep.value)!.values() });
       }
-      visit(dep);
     }
-    stack.pop();
-    stackIndex.delete(slug);
-    state.set(slug, 'done');
-  };
+  }
 
-  for (const slug of slugs) visit(slug);
+  visited.clear();
+  const members = new Set<string>();
+  for (const slug of finishOrder.reverse()) {
+    if (visited.has(slug)) continue;
+    visited.add(slug);
+    const component = [slug];
+    for (const member of component) {
+      for (const dependent of dependentsBySlug.get(member) ?? []) {
+        if (visited.has(dependent)) continue;
+        visited.add(dependent);
+        component.push(dependent);
+      }
+    }
+    if (component.length > 1 || depsBySlug.get(slug)?.includes(slug)) {
+      for (const member of component) members.add(member);
+    }
+  }
   return members;
 }
 
@@ -998,19 +1002,30 @@ function isUnavailable(status: DeliveryStatus | undefined): boolean {
   return status === 'blocked' || status === 'paused';
 }
 
-function unavailableChanges(states: Map<string, ChangeState>, depsBySlug: Map<string, string[]>): Set<string> {
+function indexDependents(depsBySlug: Map<string, string[]>): Map<string, string[]> {
   const dependents = new Map<string, string[]>();
   for (const [slug, deps] of depsBySlug) {
     for (const dep of deps) {
+      if (!depsBySlug.has(dep)) continue;
       const items = dependents.get(dep) ?? [];
       items.push(slug);
       dependents.set(dep, items);
     }
   }
-  const pending = [...states.values()].filter((state) => isUnavailable(state.status)).map((state) => state.slug);
+  return dependents;
+}
+
+function unavailableChanges(
+  states: Map<string, ChangeState>,
+  dependentsBySlug: Map<string, string[]>,
+  cycleMembers: Set<string>,
+): Set<string> {
+  const pending = [...states.values()]
+    .filter((state) => !isSatisfied(state.status) && (isUnavailable(state.status) || cycleMembers.has(state.slug)))
+    .map((state) => state.slug);
   const unavailable = new Set(pending);
-  for (let i = 0; i < pending.length; i += 1) {
-    for (const slug of dependents.get(pending[i]!) ?? []) {
+  for (const change of pending) {
+    for (const slug of dependentsBySlug.get(change) ?? []) {
       if (unavailable.has(slug) || isSatisfied(states.get(slug)?.status)) continue;
       unavailable.add(slug);
       pending.push(slug);
@@ -1022,22 +1037,20 @@ function unavailableChanges(states: Map<string, ChangeState>, depsBySlug: Map<st
 function blockersFor(
   slug: string,
   depsBySlug: Map<string, string[]>,
-  knownSlugs: Set<string>,
   states: Map<string, ChangeState>,
   scheduleBySlug: Map<string, number>,
   cycleMembers: Set<string>,
-  cycleReach: Map<string, boolean>,
   unavailable: Set<string>,
 ): string[] {
   const blockers = new Set<string>();
   if (cycleMembers.has(slug)) blockers.add('dep-cycle');
   const currentSchedule = scheduleBySlug.get(slug);
   for (const dep of depsBySlug.get(slug) ?? []) {
-    if (!knownSlugs.has(dep)) {
+    if (!states.has(dep)) {
       blockers.add(dep);
       continue;
     }
-    if (unavailable.has(dep) || leadsToCycle(dep, depsBySlug, knownSlugs, cycleMembers, cycleReach, new Set())) {
+    if (unavailable.has(dep)) {
       blockers.add(dep);
       continue;
     }
@@ -1211,35 +1224,6 @@ function orderChangesForStack(
     ...cycleSlugs.sort(byOwnThenPosition),
     ...bands[3]!.sort(byOwnThenPosition),
   ];
-}
-
-function leadsToCycle(
-  slug: string,
-  depsBySlug: Map<string, string[]>,
-  knownSlugs: Set<string>,
-  cycleMembers: Set<string>,
-  memo: Map<string, boolean>,
-  seen: Set<string>,
-): boolean {
-  const cached = memo.get(slug);
-  if (cached !== undefined) return cached;
-  if (cycleMembers.has(slug)) {
-    memo.set(slug, true);
-    return true;
-  }
-  if (seen.has(slug)) return false;
-  seen.add(slug);
-  for (const dep of depsBySlug.get(slug) ?? []) {
-    if (!knownSlugs.has(dep)) continue;
-    if (leadsToCycle(dep, depsBySlug, knownSlugs, cycleMembers, memo, seen)) {
-      memo.set(slug, true);
-      seen.delete(slug);
-      return true;
-    }
-  }
-  seen.delete(slug);
-  memo.set(slug, false);
-  return false;
 }
 
 function sortWarnings(warnings: MirrorWarning[]): MirrorWarning[] {

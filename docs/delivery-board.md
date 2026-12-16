@@ -1,12 +1,14 @@
 # Delivery board
 
-`spego board` derives the delivery mirror on demand. It never writes artifacts or OpenSpec state.
+`spego board` derives the delivery mirror on demand. Only `--sync` writes artifacts. OpenSpec files stay unchanged.
 
 The board combines active and archived OpenSpec changes with `epic` and `sprint-plan` artifacts. Sprints appear in date order (undated last), with changes in stack order within each sprint and the `Ungrouped` list. Each change shows its status, blockers, gaps, and missing artifacts (`requires` minus resolvable `links`).
 
 A `sprint-plan` carries its own `requires` and `links`, resolved by the same rule: what the sprint as a whole needs — a design, a QA plan, a decision that spans its changes — rather than what any single change needs. The unresolved remainder is the sprint's `missing`.
 
-A change is blocked when a dependency is not `done` or `completed` and is not scheduled in the same or an earlier sprint. A dependency marked `blocked` or `paused`, or depending on one through unfinished changes, remains a blocker regardless of sprint scheduling. A `done` or `completed` dependency stops that propagation. Archived changes are discovered from `openspec/changes/archive/<date>-<slug>/`, with the date prefix stripped to derive the slug, and always resolve to `completed` — so a dependency that resolved through the archive no longer trips `dangling-dep`.
+A pending dependency blocks a change unless it is scheduled in the same or an earlier sprint. A blocked or paused dependency, or a dependency in a cycle, blocks unfinished work downstream regardless of scheduling. A `done` or `completed` dependency stops that propagation.
+
+Spego strips the date prefix from `openspec/changes/archive/<date>-<slug>/`. An active change with the same slug takes precedence. Otherwise, the archive resolves the dependency as `completed`, even when the board hides its row.
 
 ## Status
 
@@ -60,7 +62,7 @@ An unfinished prerequisite in an earlier sprint does not, by itself, block a cha
 The default output is the human board.
 
 - `--graph` shows dependency edges.
-- `--gaps` focuses on gap flags and missing artifacts.
+- `--gaps` shows full blockers, gap notes, and missing artifacts. A row with a sprint and no change lists requirements for the whole sprint.
 - `--sync` applies the mechanical reconciliation plan before rendering.
 - `--fresh` reads canonical artifact metadata instead of indexed rows for that one run.
 - `--nerd-font` swaps the portable status symbols for Nerd Font icons. Off unless asked for.
@@ -100,7 +102,7 @@ The `signals` column summarizes drift as nonzero counts joined by `·` — `N bl
 
 The legend names only the statuses and plan states the board actually shows — statuses first, always in the same order (`backlog`, `in-progress`, `done`, archived, `blocked`, `paused`, `unknown`), then any rendered plan symbols. A change whose status has no symbol counts as `unknown`. The entries share one line when the rendered width allows it and wrap onto more lines when it does not, at the full rendered board width. Under `--nerd-font` the symbols differ but the words behind them do not. Under `--plain` the statuses and plan states are already words, so no legend is printed.
 
-The footer adds a dim `spego board --gaps` hint when any rendered change carries a signal, and a dim `N mechanical fixes — run spego sync` line when the reconciliation plan is non-empty.
+The footer suggests `spego board --gaps` when a visible change carries a signal or a visible sprint lacks a required artifact. It suggests `spego sync` when mechanical fixes are available.
 
 ## Drift warnings
 

@@ -146,6 +146,34 @@ describe('delivery', () => {
       const changes = await discoverChanges(root);
       expect(changes.map((c) => c.name).sort()).toEqual(['active-change', 'old-change']);
     });
+
+    it('discoverChanges prefers the active change when an archived entry shares the slug', async () => {
+      const { root } = await setupChange('shared-slug');
+      const archiveDir = path.join(root, 'openspec', 'changes', 'archive', '2026-02-01-shared-slug');
+      await fs.mkdir(archiveDir, { recursive: true });
+      await fs.writeFile(path.join(archiveDir, '.openspec.yaml'), 'schema: spec-driven\n', 'utf8');
+
+      const changes = await discoverChanges(root);
+      expect(changes).toHaveLength(1);
+      expect(changes[0]!.archived).toBe(false);
+    });
+
+    it('discoverChanges keeps the newest dated archive when duplicates share a slug', async () => {
+      const { root } = await setupOpenSpecWorkspace();
+      for (const entry of ['2026-01-15-dup-change', '2026-03-02-dup-change']) {
+        const archiveDir = path.join(root, 'openspec', 'changes', 'archive', entry);
+        await fs.mkdir(archiveDir, { recursive: true });
+        await fs.writeFile(path.join(archiveDir, '.openspec.yaml'), 'schema: spec-driven\n', 'utf8');
+      }
+
+      const changes = await discoverChanges(root);
+      expect(changes).toHaveLength(1);
+      expect(changes[0]!.name).toBe('dup-change');
+      expect(changes[0]!.archived).toBe(true);
+      expect(changes[0]!.relPath).toBe(
+        path.join('openspec', 'changes', 'archive', '2026-03-02-dup-change'),
+      );
+    });
   });
 
   describe('5.3 mapping and parsing', () => {

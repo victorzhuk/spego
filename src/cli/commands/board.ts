@@ -75,8 +75,8 @@ export function registerBoard(program: Command): void {
         return {
           payload,
           human: () => {
-            if (opts.graph) return renderGraph(payload, state.input);
-            if (opts.gaps) return renderGaps(payload);
+            if (opts.graph) return renderGraph(payload, state.input, state.board);
+            if (opts.gaps) return renderGaps(payload, state.board);
             return renderBoard(payload, state.input, opts.plain === true, opts.nerdFont === true, opts.closed === true, terminalWidth());
           },
         };
@@ -97,6 +97,7 @@ interface BoardSection {
   title: string;
   changes: MirrorChange[];
   finished: boolean;
+  hasMissingRequirements?: boolean;
 }
 
 function renderBoard(board: MirrorBoard, input: MirrorInput, plain: boolean, nerdFont: boolean, showClosed: boolean, budget: number): string {
@@ -155,7 +156,8 @@ function renderBoard(board: MirrorBoard, input: MirrorInput, plain: boolean, ner
     lines.push(plain ? note : styleText('dim', note));
     lines.push('');
   }
-  if (renderedChanges.some((change) => change.blockers.length + change.gaps.length + change.missing.length > 0)) {
+  if (sections.some((section) => section.hasMissingRequirements)
+    || renderedChanges.some((change) => change.blockers.length + change.gaps.length + change.missing.length > 0)) {
     const note = 'Detail: spego board --gaps';
     lines.push(plain ? note : styleText('dim', note));
   }
@@ -306,6 +308,7 @@ function buildChangeSections(board: MirrorBoard): BoardSection[] {
     title: sprintTitle(sprint),
     changes: sprint.changes,
     finished: isFinished(sprint),
+    hasMissingRequirements: sprint.missing.length > 0,
   }));
   if (board.ungrouped.length > 0) {
     sections.push({ title: 'Ungrouped', changes: board.ungrouped, finished: false });
@@ -391,13 +394,11 @@ function styleChangeRows(lines: string[], changes: MirrorChange[], widths: numbe
   return [...header, ...body];
 }
 
-function renderGraph(board: MirrorBoard, input: MirrorInput): string {
+function renderGraph(board: MirrorBoard, input: MirrorInput, fullBoard: MirrorBoard): string {
   const depsBySlug = dependencyMap(input);
-  const changes = allChanges(board);
-  const idBySlug = idMapFor(board);
-  const visible = new Set(changes.map((change) => change.slug));
+  const idBySlug = idMapFor(fullBoard);
   const rows: string[][] = [];
-  for (const change of changes) {
+  for (const change of allChanges(board)) {
     const deps = depsBySlug.get(change.slug) ?? [];
     const blockers = formatBlockers(change, idBySlug);
     if (deps.length === 0) {
@@ -405,22 +406,25 @@ function renderGraph(board: MirrorBoard, input: MirrorInput): string {
       continue;
     }
     for (const dep of deps) {
-      rows.push([change.id, change.slug, visible.has(dep) ? dep : `${dep} (missing)`, blockers, deliveryStatusLabel(change.status)]);
+      rows.push([change.id, change.slug, idBySlug.has(dep) ? dep : `${dep} (missing)`, blockers, deliveryStatusLabel(change.status)]);
     }
   }
   const lines = [renderHeader('🕸️', 'Dependency graph'), ''];
   if (rows.length === 0) lines.push('No dependency edges.');
-  else lines.push(renderTable(['id', 'change', 'depends on', 'blockers', 'status'], rows, { maxWidth: 48 }));
+  else lines.push(renderTable(['id', 'change', 'depends on', 'blockers', 'status'], rows, { maxWidth: Infinity }));
   lines.push('');
   appendWarnings(lines, board.warnings);
   lines.push(nextLine(board));
   return lines.filter((line, index, all) => !(line === '' && all[index - 1] === '')).join('\n');
 }
 
-function renderGaps(board: MirrorBoard): string {
-  const idBySlug = idMapFor(board);
+function renderGaps(board: MirrorBoard, fullBoard: MirrorBoard): string {
+  const idBySlug = idMapFor(fullBoard);
   const rows: string[][] = [];
   for (const sprint of board.sprints) {
+    if (sprint.missing.length > 0) {
+      rows.push(['—', '—', sprint.slug, '—', '—', sprint.missing.join(', ')]);
+    }
     for (const change of sprint.changes) {
       rows.push([change.id, change.slug, sprint.slug, formatBlockers(change, idBySlug), formatGaps(change), change.missing.join(', ') || '—']);
     }
@@ -430,7 +434,7 @@ function renderGaps(board: MirrorBoard): string {
   }
   const lines = [renderHeader('🧩', 'Delivery gaps'), ''];
   if (rows.length === 0) lines.push('No gaps, missing artifacts, or blockers.');
-  else lines.push(renderTable(['id', 'change', 'sprint', 'blockers', 'gaps', 'missing'], rows, { maxWidth: 48 }));
+  else lines.push(renderTable(['id', 'change', 'sprint', 'blockers', 'gaps', 'missing'], rows, { maxWidth: Infinity }));
   lines.push('');
   appendWarnings(lines, board.warnings);
   lines.push(nextLine(board));
@@ -610,7 +614,7 @@ function nextLine(board: MirrorBoard): string {
 
 function dependencyMap(input: MirrorInput): Map<string, string[]> {
   const deps = new Map<string, string[]>();
-  const epics = [...input.epics].sort((a, b) => a.slug.localeCompare(b.slug));
+  const epics = input.epics.filter((epic) => !epic.deletedAt).sort((a, b) => a.slug.localeCompare(b.slug));
   for (const epic of epics) {
     const raw = epic.meta.deps;
     if (!Array.isArray(raw)) {

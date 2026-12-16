@@ -250,7 +250,24 @@ describe('deriveMirror', () => {
     ]);
     expect(findChange(result, 'feeder')?.blockers).toEqual(['a']);
     expect(findChange(result, 'feeder')?.warnings).toEqual([]);
+    expect(findChange(result, 'c')?.blockers).toContain('dep-cycle');
     expect(findChange(result, 'chain-49')?.blockers).toEqual([]);
+  });
+
+  it('identifies every member of overlapping dependency cycles', () => {
+    const result = board({
+      changes: ['a', 'b', 'c', 'feeder'].map((slug) => change(slug)),
+      epics: [
+        epic('a', { deps: ['b', 'c'] }),
+        epic('b', { deps: ['a'] }),
+        epic('c', { deps: ['b'] }),
+        epic('feeder', { deps: ['c'] }),
+      ],
+    });
+    const warnings = result.warnings.filter((warning) => warning.code === 'dep-cycle');
+    expect(warnings.map((warning) => warning.details?.change).sort()).toEqual(['a', 'b', 'c']);
+    expect(findChange(result, 'c')?.blockers).toContain('dep-cycle');
+    expect(findChange(result, 'feeder')?.blockers).toEqual(['c']);
   });
 
   it('derives missing artifact types from requires minus resolvable linked artifact ids', () => {
@@ -562,6 +579,30 @@ describe('epic-meta status override', () => {
 
     expect(findChange(result, 'target')?.blockers).toEqual([]);
     expect(result.next).toMatchObject({ change: 'target', sprint: 'active' });
+  });
+
+  it.each(['done', 'completed'] as const)('stops cycle ancestry at a %s dependency', (status) => {
+    const result = board({
+      changes: [
+        change('cycle'),
+        change('settled', status, status === 'completed'),
+        change('dependent'),
+        change('target'),
+      ],
+      epics: [
+        epic('cycle', { deps: ['cycle'] }),
+        epic('settled', { deps: ['cycle'] }),
+        epic('dependent', { deps: ['settled'] }),
+        epic('target', { deps: ['dependent'] }),
+      ],
+      sprints: [sprint('active', ['target', 'dependent'], { status: 'active' })],
+    });
+
+    expect(findChange(result, 'dependent')?.blockers).toEqual([]);
+    expect(findChange(result, 'target')?.blockers).toEqual([]);
+    expect(result.next).toMatchObject({ change: 'dependent', sprint: 'active' });
+    expect(result.warnings.filter((warning) => warning.code === 'dep-cycle').map((warning) => warning.details?.change))
+      .toEqual(['cycle']);
   });
 
   it('restores dependency eligibility when the unavailable override is removed', () => {

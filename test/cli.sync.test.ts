@@ -90,6 +90,23 @@ async function setupReconcilable(): Promise<string> {
 }
 
 describe('CLI sync command', () => {
+  it('keeps an active change and its sprint open when an older archive shares its slug', async () => {
+    const root = await setupOpenSpecWorkspace();
+    await createChangeEpic(root, 'add-auth', { tasks: '- [ ] Verify login\n' });
+    await createArtifact(root, 'sprint-plan', 'Release', { status: 'active', changes: ['add-auth'] });
+    const archive = path.join(root, 'openspec', 'changes', 'archive', '2026-01-01-add-auth');
+    await fs.mkdir(archive, { recursive: true });
+    await fs.writeFile(path.join(archive, 'proposal.md'), '# Previous login\n');
+
+    const sync = await spawnCli(['--json', 'sync', '--cwd', root], root);
+    expect(JSON.parse(sync.stdout).applied).toEqual([]);
+    const board = await spawnCli(['--json', 'board', '--fresh', '--cwd', root], root);
+    expect(JSON.parse(board.stdout).sprints).toMatchObject([{
+      status: 'active',
+      changes: [{ slug: 'add-auth', archived: false, status: 'backlog', taskCount: 1 }],
+    }]);
+  });
+
   it('--dry-run derives the plan and writes nothing', async () => {
     const root = await setupReconcilable();
     const before = await listArtifactFiles(root);
